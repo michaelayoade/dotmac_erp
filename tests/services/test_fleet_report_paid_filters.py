@@ -76,6 +76,13 @@ class _FakeDb:
                     total_amount=Decimal("0"),
                 )
             )
+        if " AS invoice_count" in stmt_text:
+            return _FakeExecuteResult(
+                one_result=SimpleNamespace(
+                    invoice_count=0,
+                    total_amount=Decimal("0"),
+                )
+            )
         if "count(*)" in stmt_text:
             return _FakeExecuteResult(scalar_one_result=0)
         return _FakeExecuteResult(all_result=[])
@@ -370,7 +377,7 @@ def test_reports_invoice_vehicle_context_excludes_rejected_and_void_invoices(
         status_values = [
             value
             for key, value in stmt.compile().params.items()
-            if key.startswith("status_") and isinstance(value, tuple)
+            if key.startswith("status_") and isinstance(value, (list, tuple))
         ]
         assert any(
             SupplierInvoiceStatus.REJECTED in value

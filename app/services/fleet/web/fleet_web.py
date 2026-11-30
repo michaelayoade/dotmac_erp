@@ -723,8 +723,8 @@ class FleetWebService:
                     SupplierInvoice.organization_id == org_id,
                     SupplierInvoice.vehicle_id.is_not(None),
                     SupplierInvoice.status.notin_(
-                            (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
-                        ),
+                        (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                    ),
                     *self._report_date_conditions(
                         SupplierInvoice.invoice_date,
                         start_date=start_date,
@@ -807,8 +807,8 @@ class FleetWebService:
             SupplierInvoice.organization_id == org_id,
             SupplierInvoice.vehicle_id == vid,
             SupplierInvoice.status.notin_(
-                            (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
-                        ),
+                (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+            ),
             *self._report_date_conditions(
                 SupplierInvoice.invoice_date,
                 start_date=start_date,
