@@ -39,7 +39,9 @@ from app.models.fleet.enums import (
     VehicleStatus,
     VehicleType,
 )
+from app.models.fleet.vehicle import Vehicle
 from app.models.people.hr.employee import Employee, EmployeeStatus
+from app.schemas.fleet.maintenance import MaintenanceComplete
 from app.services.common import (
     NotFoundError,
     PaginationParams,
@@ -381,22 +383,22 @@ class FleetWebService:
     def reports_expenses_context(
         self,
         organization_id: UUID,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> dict[str, Any]:
         """Context for Fleet → Reports → Expenses."""
         if not self._fleet_tables_ready():
             return {
                 "tables_ready": False,
                 "vehicle_rows": [],
+                "total_amount": Decimal("0"),
+                "filter_start_date": start_date.isoformat() if start_date else "",
+                "filter_end_date": end_date.isoformat() if end_date else "",
             }
 
         org_id = coerce_uuid(organization_id)
         inspector = inspect(self.db.get_bind())
-
-        vehicles = (
-            VehicleService(self.db, org_id)
-            .list_vehicles(params=PaginationParams(offset=0, limit=500))
-            .items
-        )
 
         vehicle_totals: dict[UUID, dict[str, Any]] = {}
         if inspector.has_table("expense_claim_item", schema="expense"):
@@ -431,6 +433,11 @@ class FleetWebService:
                     ExpenseCategory.category_name.in_(
                         self.REPORT_EXPENSE_CATEGORY_NAMES
                     ),
+                    *self._report_date_conditions(
+                        ExpenseClaim.claim_date,
+                        start_date=start_date,
+                        end_date=end_date,
+                    ),
                 )
                 .group_by(ExpenseClaim.vehicle_id)
             ).all()
@@ -441,6 +448,17 @@ class FleetWebService:
                         "total_amount": total_amount or Decimal("0"),
                     }
 
+        vehicles = (
+            self.db.scalars(
+                sa_select(Vehicle).where(
+                    Vehicle.organization_id == org_id,
+                    Vehicle.vehicle_id.in_(tuple(vehicle_totals)),
+                    Vehicle.status != VehicleStatus.DISPOSED,
+                )
+            ).all()
+            if vehicle_totals
+            else []
+        )
         vehicle_rows: list[dict[str, Any]] = []
         for v in vehicles:
             vid = getattr(v, "vehicle_id", None)
@@ -461,6 +479,11 @@ class FleetWebService:
         return {
             "tables_ready": True,
             "vehicle_rows": vehicle_rows,
+            "total_amount": sum(
+                (row["total_amount"] for row in vehicle_rows), Decimal("0")
+            ),
+            "filter_start_date": start_date.isoformat() if start_date else "",
+            "filter_end_date": end_date.isoformat() if end_date else "",
         }
 
     def reports_expense_vehicle_context(
@@ -472,6 +495,8 @@ class FleetWebService:
         end_date: date | None = None,
         year: int | None = None,
         month: int | None = None,
+        page: int = 1,
+        limit: int | None = 25,
     ) -> dict[str, Any]:
         """Context for Fleet → Reports → Expenses for a single vehicle."""
         if not self._fleet_tables_ready():
@@ -591,6 +616,45 @@ class FleetWebService:
                 ).all()
             ]
 
+            claim_pages = max(1, (claim_count + limit - 1) // limit) if limit else 1
+            current_page = min(page, claim_pages) if limit else 1
+            claim_stmt = (
+                sa_select(
+                    ExpenseClaim.claim_id,
+                    ExpenseClaim.claim_number,
+                    ExpenseClaim.claim_date,
+                    ExpenseClaim.status,
+                    func.coalesce(func.sum(ExpenseClaimItem.claimed_amount), 0),
+                )
+                .select_from(ExpenseClaimItem)
+                .join(
+                    ExpenseClaim,
+                    ExpenseClaim.claim_id == ExpenseClaimItem.claim_id,
+                )
+                .join(
+                    ExpenseCategory,
+                    ExpenseCategory.category_id == ExpenseClaimItem.category_id,
+                )
+                .where(
+                    *claim_filters,
+                    ExpenseCategory.category_name.in_(
+                        self.REPORT_EXPENSE_CATEGORY_NAMES
+                    ),
+                )
+                .group_by(
+                    ExpenseClaim.claim_id,
+                    ExpenseClaim.claim_number,
+                    ExpenseClaim.claim_date,
+                    ExpenseClaim.status,
+                )
+                .order_by(
+                    ExpenseClaim.claim_date.desc(),
+                    ExpenseClaim.claim_number.desc(),
+                    ExpenseClaim.claim_id.desc(),
+                )
+            )
+            if limit:
+                claim_stmt = claim_stmt.offset((current_page - 1) * limit).limit(limit)
             claim_rows = [
                 {
                     "claim_id": claim_id,
@@ -600,42 +664,11 @@ class FleetWebService:
                     "total_amount": claim_total or Decimal("0"),
                 }
                 for claim_id, claim_number, claim_date, status, claim_total in self.db.execute(
-                    sa_select(
-                        ExpenseClaim.claim_id,
-                        ExpenseClaim.claim_number,
-                        ExpenseClaim.claim_date,
-                        ExpenseClaim.status,
-                        func.coalesce(func.sum(ExpenseClaimItem.claimed_amount), 0),
-                    )
-                    .select_from(ExpenseClaimItem)
-                    .join(
-                        ExpenseClaim,
-                        ExpenseClaim.claim_id == ExpenseClaimItem.claim_id,
-                    )
-                    .join(
-                        ExpenseCategory,
-                        ExpenseCategory.category_id == ExpenseClaimItem.category_id,
-                    )
-                    .where(
-                        *claim_filters,
-                        ExpenseCategory.category_name.in_(
-                            self.REPORT_EXPENSE_CATEGORY_NAMES
-                        ),
-                    )
-                    .group_by(
-                        ExpenseClaim.claim_id,
-                        ExpenseClaim.claim_number,
-                        ExpenseClaim.claim_date,
-                        ExpenseClaim.status,
-                    )
-                    .order_by(
-                        ExpenseClaim.claim_date.desc(),
-                        ExpenseClaim.claim_number.desc(),
-                    )
-                    .limit(200)
+                    claim_stmt
                 ).all()
             ]
 
+        total_pages = max(1, (claim_count + limit - 1) // limit) if limit else 1
         return {
             "tables_ready": True,
             **header_context,
@@ -643,6 +676,9 @@ class FleetWebService:
             "total_amount": total_amount,
             "category_rows": category_rows,
             "claim_rows": claim_rows,
+            "page": min(page, total_pages) if limit else 1,
+            "limit": limit,
+            "total_pages": total_pages,
             "filter_start_date": start_date.isoformat() if start_date else "",
             "filter_end_date": end_date.isoformat() if end_date else "",
             "filter_year": str(year) if year else "",
@@ -654,22 +690,22 @@ class FleetWebService:
     def reports_invoices_context(
         self,
         organization_id: UUID,
+        *,
+        start_date: date | None = None,
+        end_date: date | None = None,
     ) -> dict[str, Any]:
         """Context for Fleet → Reports → Invoices."""
         if not self._fleet_tables_ready():
             return {
                 "tables_ready": False,
                 "vehicle_rows": [],
+                "total_amount": Decimal("0"),
+                "filter_start_date": start_date.isoformat() if start_date else "",
+                "filter_end_date": end_date.isoformat() if end_date else "",
             }
 
         org_id = coerce_uuid(organization_id)
         inspector = inspect(self.db.get_bind())
-
-        vehicles = (
-            VehicleService(self.db, org_id)
-            .list_vehicles(params=PaginationParams(offset=0, limit=500))
-            .items
-        )
 
         vehicle_totals: dict[UUID, dict[str, Any]] = {}
         if inspector.has_table("supplier_invoice", schema="ap"):
@@ -687,7 +723,12 @@ class FleetWebService:
                     SupplierInvoice.organization_id == org_id,
                     SupplierInvoice.vehicle_id.is_not(None),
                     SupplierInvoice.status.notin_(
-                        (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                            (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                        ),
+                    *self._report_date_conditions(
+                        SupplierInvoice.invoice_date,
+                        start_date=start_date,
+                        end_date=end_date,
                     ),
                 )
                 .group_by(SupplierInvoice.vehicle_id)
@@ -700,6 +741,17 @@ class FleetWebService:
                         "total_amount": total_amount or Decimal("0"),
                     }
 
+        vehicles = (
+            self.db.scalars(
+                sa_select(Vehicle).where(
+                    Vehicle.organization_id == org_id,
+                    Vehicle.vehicle_id.in_(tuple(vehicle_totals)),
+                    Vehicle.status != VehicleStatus.DISPOSED,
+                )
+            ).all()
+            if vehicle_totals
+            else []
+        )
         vehicle_rows: list[dict[str, Any]] = []
         for v in vehicles:
             vid = getattr(v, "vehicle_id", None)
@@ -720,6 +772,11 @@ class FleetWebService:
         return {
             "tables_ready": True,
             "vehicle_rows": vehicle_rows,
+            "total_amount": sum(
+                (row["total_amount"] for row in vehicle_rows), Decimal("0")
+            ),
+            "filter_start_date": start_date.isoformat() if start_date else "",
+            "filter_end_date": end_date.isoformat() if end_date else "",
         }
 
     def reports_invoice_vehicle_context(
@@ -731,6 +788,8 @@ class FleetWebService:
         end_date: date | None = None,
         year: int | None = None,
         month: int | None = None,
+        page: int = 1,
+        limit: int | None = 25,
     ) -> dict[str, Any]:
         """Context for Fleet → Reports → Invoices for a single vehicle."""
         if not self._fleet_tables_ready():
@@ -748,8 +807,8 @@ class FleetWebService:
             SupplierInvoice.organization_id == org_id,
             SupplierInvoice.vehicle_id == vid,
             SupplierInvoice.status.notin_(
-                (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
-            ),
+                            (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                        ),
             *self._report_date_conditions(
                 SupplierInvoice.invoice_date,
                 start_date=start_date,
@@ -834,6 +893,22 @@ class FleetWebService:
                 ).all()
             ]
 
+        if inspector.has_table("supplier_invoice", schema="ap"):
+            invoice_pages = max(1, (invoice_count + limit - 1) // limit) if limit else 1
+            current_page = min(page, invoice_pages) if limit else 1
+            invoice_stmt = (
+                sa_select(SupplierInvoice)
+                .where(*invoice_filters)
+                .order_by(
+                    SupplierInvoice.invoice_date.desc(),
+                    SupplierInvoice.invoice_number.desc(),
+                    SupplierInvoice.invoice_id.desc(),
+                )
+            )
+            if limit:
+                invoice_stmt = invoice_stmt.offset((current_page - 1) * limit).limit(
+                    limit
+                )
             invoice_rows = [
                 {
                     "invoice_id": inv.invoice_id,
@@ -842,17 +917,10 @@ class FleetWebService:
                     "status": inv.status.value if inv.status else "",
                     "total_amount": inv.total_amount or Decimal("0"),
                 }
-                for inv in self.db.scalars(
-                    sa_select(SupplierInvoice)
-                    .where(*invoice_filters)
-                    .order_by(
-                        SupplierInvoice.invoice_date.desc(),
-                        SupplierInvoice.invoice_number.desc(),
-                    )
-                    .limit(200)
-                ).all()
+                for inv in self.db.scalars(invoice_stmt).all()
             ]
 
+        total_pages = max(1, (invoice_count + limit - 1) // limit) if limit else 1
         return {
             "tables_ready": True,
             **header_context,
@@ -860,6 +928,9 @@ class FleetWebService:
             "total_amount": total_amount,
             "category_rows": category_rows,
             "invoice_rows": invoice_rows,
+            "page": min(page, total_pages) if limit else 1,
+            "limit": limit,
+            "total_pages": total_pages,
             "filter_start_date": start_date.isoformat() if start_date else "",
             "filter_end_date": end_date.isoformat() if end_date else "",
             "filter_year": str(year) if year else "",
@@ -1220,7 +1291,7 @@ class FleetWebService:
         auth: Any,
         record_id: UUID,
     ) -> Any:
-        """Cancel a scheduled maintenance record and return to the list."""
+        """Cancel open maintenance and return to the list."""
         from fastapi.responses import RedirectResponse
 
         org_id = coerce_uuid(auth.organization_id)
@@ -1229,8 +1300,11 @@ class FleetWebService:
         service = MaintenanceService(self.db, org_id)
         try:
             record = service.get_for_update(record_id)
-            if record.status != MaintenanceStatus.SCHEDULED:
-                raise ValueError("Only scheduled maintenance can be cancelled.")
+            if record.status not in {
+                MaintenanceStatus.SCHEDULED,
+                MaintenanceStatus.IN_PROGRESS,
+            }:
+                raise ValueError("Only open maintenance can be cancelled.")
             from app.services.fleet.maintenance_finance import (
                 cancel_finance_handling,
             )
@@ -1247,6 +1321,57 @@ class FleetWebService:
             )
         return RedirectResponse(
             url="/fleet/maintenance?success=Maintenance%20cancelled.",
+            status_code=303,
+        )
+
+    def start_maintenance_response(self, auth: Any, record_id: UUID) -> Any:
+        """Start scheduled maintenance from the detail page."""
+        from fastapi.responses import RedirectResponse
+
+        service = MaintenanceService(self.db, coerce_uuid(auth.organization_id))
+        try:
+            service.get_for_update(record_id)
+            service.start(record_id)
+            self.db.commit()
+            message = "Maintenance started."
+            parameter = "success"
+        except Exception as exc:
+            self.db.rollback()
+            logger.warning("Maintenance start failed: %s", exc)
+            message = str(exc)[:200]
+            parameter = "error"
+        return RedirectResponse(
+            url=f"/fleet/maintenance/{record_id}?{parameter}={quote(message)}",
+            status_code=303,
+        )
+
+    async def complete_maintenance_response(
+        self, request: "Request", auth: Any, record_id: UUID
+    ) -> Any:
+        """Record completed maintenance from the detail page."""
+        from fastapi.responses import RedirectResponse
+
+        form = getattr(request.state, "csrf_form", None)
+        if form is None:
+            form = await request.form()
+        service = MaintenanceService(self.db, coerce_uuid(auth.organization_id))
+        try:
+            record = service.get_for_update(record_id)
+            form_data = self._coerce_fleet_form_data(form)
+            if record.estimated_cost is not None:
+                form_data["actual_cost"] = record.estimated_cost
+            data = MaintenanceComplete.model_validate(form_data)
+            service.complete(record_id, data)
+            self.db.commit()
+            message = "Maintenance completed."
+            parameter = "success"
+        except Exception as exc:
+            self.db.rollback()
+            logger.warning("Maintenance completion failed: %s", exc)
+            message = str(exc)[:200]
+            parameter = "error"
+        return RedirectResponse(
+            url=f"/fleet/maintenance/{record_id}?{parameter}={quote(message)}",
             status_code=303,
         )
 
@@ -2811,4 +2936,3 @@ class FleetWebService:
             url="/fleet/reservations",
             status_code=303,
         )
-
