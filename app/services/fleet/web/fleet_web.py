@@ -366,7 +366,9 @@ class FleetWebService:
                     .where(
                         SupplierInvoice.organization_id == org_id,
                         SupplierInvoice.vehicle_id.is_not(None),
-                        SupplierInvoice.status != SupplierInvoiceStatus.VOID,
+                        SupplierInvoice.status.notin_(
+                            (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                        ),
                     )
                 ).scalar_one()
                 or 0
@@ -720,7 +722,9 @@ class FleetWebService:
                 .where(
                     SupplierInvoice.organization_id == org_id,
                     SupplierInvoice.vehicle_id.is_not(None),
-                    SupplierInvoice.status != SupplierInvoiceStatus.VOID,
+                    SupplierInvoice.status.notin_(
+                        (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                    ),
                     *self._report_date_conditions(
                         SupplierInvoice.invoice_date,
                         start_date=start_date,
@@ -802,7 +806,9 @@ class FleetWebService:
         invoice_filters = [
             SupplierInvoice.organization_id == org_id,
             SupplierInvoice.vehicle_id == vid,
-            SupplierInvoice.status != SupplierInvoiceStatus.VOID,
+            SupplierInvoice.status.notin_(
+                (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+            ),
             *self._report_date_conditions(
                 SupplierInvoice.invoice_date,
                 start_date=start_date,
@@ -823,7 +829,9 @@ class FleetWebService:
                     .where(
                         SupplierInvoice.organization_id == org_id,
                         SupplierInvoice.vehicle_id == vid,
-                        SupplierInvoice.status != SupplierInvoiceStatus.VOID,
+                        SupplierInvoice.status.notin_(
+                            (SupplierInvoiceStatus.REJECTED, SupplierInvoiceStatus.VOID)
+                        ),
                     )
                     .distinct()
                     .order_by(func.extract("year", SupplierInvoice.invoice_date).desc())

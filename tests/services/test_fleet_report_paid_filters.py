@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 import pytest
 
 from app.models.expense.expense_claim import ExpenseClaimStatus
+from app.models.finance.ap.supplier_invoice import SupplierInvoiceStatus
 from app.models.fleet.enums import VehicleStatus
 from app.services.fleet.web.fleet_web import FleetWebService
 
@@ -72,6 +73,13 @@ class _FakeDb:
             return _FakeExecuteResult(
                 one_result=SimpleNamespace(
                     claim_count=0,
+                    total_amount=Decimal("0"),
+                )
+            )
+        if " AS invoice_count" in stmt_text:
+            return _FakeExecuteResult(
+                one_result=SimpleNamespace(
+                    invoice_count=0,
                     total_amount=Decimal("0"),
                 )
             )
@@ -344,3 +352,35 @@ def test_vehicle_report_paginates_rows_but_not_summary(
     assert export_context[count_key] == 251
     assert " LIMIT " not in str(export_query)
     assert " OFFSET " not in str(export_query)
+
+
+def test_reports_invoice_vehicle_context_excludes_rejected_and_void_invoices(
+    monkeypatch,
+):
+    db = _FakeDb()
+    monkeypatch.setattr(
+        "app.services.fleet.web.fleet_web.inspect", lambda bind: _InspectorStub()
+    )
+    monkeypatch.setattr(
+        "app.services.fleet.web.fleet_web.VehicleService", _VehicleServiceStub
+    )
+
+    FleetWebService(db).reports_invoice_vehicle_context(TEST_ORG_ID, uuid4())
+
+    invoice_statements = [
+        stmt
+        for stmt in db.executed + db.scalars_calls
+        if "ap.supplier_invoice" in str(stmt)
+    ]
+    assert invoice_statements
+    for stmt in invoice_statements:
+        status_values = [
+            value
+            for key, value in stmt.compile().params.items()
+            if key.startswith("status_") and isinstance(value, (list, tuple))
+        ]
+        assert any(
+            SupplierInvoiceStatus.REJECTED in value
+            and SupplierInvoiceStatus.VOID in value
+            for value in status_values
+        )
