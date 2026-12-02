@@ -4,9 +4,9 @@
 #
 # product:          dotmac-erp
 # schema:           ProductDeploymentSpec.v1
-# image:            ghcr.io/michaelayoade/dotmac_erp@sha256:d02a6f7a0b596d39b31c1c5d1935d0d54c7adec10aba90989e6b4b67a7ae6cb5
-# descriptor image: ghcr.io/michaelayoade/dotmac_erp@sha256:d02a6f7a0b596d39b31c1c5d1935d0d54c7adec10aba90989e6b4b67a7ae6cb5
-# source revision:  0fbe3db215b823eb363773488cea8d87d1712949
+# image:            ghcr.io/michaelayoade/dotmac_erp@sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8
+# descriptor image: ghcr.io/michaelayoade/dotmac_erp@sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8
+# source revision:  acd80dc19bdaa8e2dfcb38f89c3c8d6fc6699b4c
 # manifest digest:  sha256:cf1c33e9cfab4d17dfeac8b5ca1187f5b215f81328a8614dc148617d627c9a0e
 # ============================================================================
 
@@ -51,7 +51,7 @@ services:
     restart: unless-stopped
 
   migrate:
-    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:d02a6f7a0b596d39b31c1c5d1935d0d54c7adec10aba90989e6b4b67a7ae6cb5"
+    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8"
     command:
       - alembic
       - upgrade
@@ -87,7 +87,7 @@ services:
     restart: "no"
 
   app:
-    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:d02a6f7a0b596d39b31c1c5d1935d0d54c7adec10aba90989e6b4b67a7ae6cb5"
+    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8"
     command:
       - gunicorn
       - -c
@@ -157,7 +157,7 @@ services:
       io.dotmac.health.live.path: /health/live
 
   beat:
-    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:d02a6f7a0b596d39b31c1c5d1935d0d54c7adec10aba90989e6b4b67a7ae6cb5"
+    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8"
     command:
       - celery
       - -A
@@ -209,7 +209,7 @@ services:
     restart: unless-stopped
 
   worker:
-    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:d02a6f7a0b596d39b31c1c5d1935d0d54c7adec10aba90989e6b4b67a7ae6cb5"
+    image: "ghcr.io/michaelayoade/dotmac_erp@sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8"
     command:
       - python
       - -m
