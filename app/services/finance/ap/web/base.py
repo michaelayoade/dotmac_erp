@@ -40,6 +40,7 @@ from app.services.finance.common import (
     parse_date,
     parse_enum_safe,
 )
+from app.services.formatters import format_datetime_display
 from app.services.recent_activity import get_recent_activity
 
 logger = logging.getLogger(__name__)
@@ -275,6 +276,22 @@ def invoice_detail_view(invoice: SupplierInvoice, supplier: Supplier | None) -> 
         "supplier_name": supplier_display_name(supplier) if supplier else "",
         "invoice_date": format_date_display(invoice.invoice_date),
         "created_at": format_date(invoice.created_at) if invoice.created_at else None,
+        "audit_created_at": format_datetime_display(invoice.created_at)
+        if invoice.created_at
+        else None,
+        "submitted_at": format_datetime_display(invoice.submitted_at)
+        if getattr(invoice, "submitted_at", None)
+        else None,
+        "approved_at": format_datetime_display(invoice.approved_at)
+        if getattr(invoice, "approved_at", None)
+        else None,
+        "posted_at": format_datetime_display(invoice.posted_at)
+        if getattr(invoice, "posted_at", None)
+        else None,
+        "updated_at": format_datetime_display(invoice.updated_at)
+        if getattr(invoice, "updated_at", None)
+        and invoice.updated_at != invoice.created_at
+        else None,
         "received_date": format_date_display(invoice.received_date),
         "due_date": format_date_display(invoice.due_date),
         "currency_code": invoice.currency_code,

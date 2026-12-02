@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -73,6 +73,8 @@ def test_invoice_detail_context_includes_linked_payments(monkeypatch):
     supplier_id = uuid4()
     invoice_id = uuid4()
     payment_id = uuid4()
+    creator_id, submitter_id, approver_id, poster_id = (uuid4() for _ in range(4))
+    created_at = datetime(2026, 3, 20, 9, 0, tzinfo=timezone.utc)
 
     invoice = invoice_stub(
         invoice_id=invoice_id,
@@ -82,7 +84,15 @@ def test_invoice_detail_context_includes_linked_payments(monkeypatch):
         supplier_invoice_number=None,
         invoice_type=SupplierInvoiceType.STANDARD,
         invoice_date=date(2026, 3, 20),
-        created_at=None,
+        created_at=created_at,
+        submitted_at=datetime(2026, 3, 21, 10, 0, tzinfo=timezone.utc),
+        approved_at=datetime(2026, 3, 22, 11, 0, tzinfo=timezone.utc),
+        posted_at=datetime(2026, 3, 23, 12, 0, tzinfo=timezone.utc),
+        updated_at=datetime(2026, 3, 24, 13, 0, tzinfo=timezone.utc),
+        created_by_user_id=creator_id,
+        submitted_by_user_id=submitter_id,
+        approved_by_user_id=approver_id,
+        posted_by_user_id=poster_id,
         received_date=date(2026, 3, 20),
         due_date=date(2026, 4, 20),
         currency_code="NGN",
@@ -107,6 +117,14 @@ def test_invoice_detail_context_includes_linked_payments(monkeypatch):
     db = MagicMock()
     db.execute.return_value = _Rows([(payment, allocation)])
     db.get.return_value = None
+    db.scalars.return_value = _Rows(
+        [
+            SimpleNamespace(id=creator_id, name="Creator"),
+            SimpleNamespace(id=submitter_id, name="Submitter"),
+            SimpleNamespace(id=approver_id, name="Approver"),
+            SimpleNamespace(id=poster_id, name="Poster"),
+        ]
+    )
 
     monkeypatch.setattr(
         "app.services.finance.ap.web.invoice_web.supplier_invoice_service.get",
@@ -139,6 +157,22 @@ def test_invoice_detail_context_includes_linked_payments(monkeypatch):
     assert context["payments"][0]["payment_number"] == "PAY-001"
     assert context["payments"][0]["payment_method"] == "BANK_TRANSFER"
     assert "250.00" in context["payments"][0]["amount"]
+    audit = context["invoice"]
+    for field in (
+        "audit_created_at",
+        "submitted_at",
+        "approved_at",
+        "posted_at",
+        "updated_at",
+    ):
+        assert audit[field]
+    assert audit["created_by"] == "Creator"
+    assert audit["submitted_by"] == "Submitter"
+    assert audit["approved_by"] == "Approver"
+    assert audit["posted_by"] == "Poster"
+
+    actor_stmt = db.scalars.call_args.args[0]
+    assert "people.organization_id" in str(actor_stmt)
 
     payment_stmt = db.execute.call_args.args[0]
     assert "payment_allocation.invoice_id" in str(payment_stmt)

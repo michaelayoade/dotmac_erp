@@ -639,7 +639,7 @@
     {% include "finance/ap/_recent_activity.html" %}
 
     {# Audit Trail - Collapsible #}
-    {% if invoice.created_at or invoice.updated_at or invoice.posted_at %}
+    {% if invoice.audit_created_at or invoice.submitted_at or invoice.approved_at or invoice.posted_at or invoice.updated_at %}
     <div class="card print:hidden" x-data="{ expanded: false }">
         <button type="button"
                 @click="expanded = !expanded"
@@ -653,12 +653,12 @@
             </svg>
         </button>
         <div x-show="expanded" x-collapse class="mt-4 space-y-2 text-sm">
-            {% if invoice.created_at %}
+            {% if invoice.audit_created_at %}
             <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
                 <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
                     {{ icon_svg("plus", "h-3 w-3") }}
                 </span>
-                <span>Created {{ invoice.created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
+                <span>Created {{ invoice.audit_created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
             </div>
             {% endif %}
             {% if invoice.submitted_at %}
@@ -685,7 +685,7 @@
                 <span>Posted {{ invoice.posted_at }}{% if invoice.posted_by %} by {{ invoice.posted_by }}{% endif %}</span>
             </div>
             {% endif %}
-            {% if invoice.updated_at and invoice.updated_at != invoice.created_at %}
+            {% if invoice.updated_at %}
             <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
                 <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
                     {{ icon_svg("edit", "h-3 w-3") }}

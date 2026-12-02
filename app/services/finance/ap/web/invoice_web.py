@@ -744,6 +744,33 @@ class InvoiceWebService:
         )
 
         invoice_view = invoice_detail_view(invoice, supplier)
+        actor_ids = {
+            user_id
+            for user_id in (
+                getattr(invoice, "created_by_user_id", None),
+                getattr(invoice, "submitted_by_user_id", None),
+                getattr(invoice, "approved_by_user_id", None),
+                getattr(invoice, "posted_by_user_id", None),
+            )
+            if user_id
+        }
+        actor_names = {}
+        if actor_ids:
+            people = db.scalars(
+                select(Person).where(
+                    Person.organization_id == org_id,
+                    Person.id.in_(actor_ids),
+                )
+            ).all()
+            actor_names = {person.id: person.name for person in people}
+        invoice_view.update(
+            created_by=actor_names.get(getattr(invoice, "created_by_user_id", None)),
+            submitted_by=actor_names.get(
+                getattr(invoice, "submitted_by_user_id", None)
+            ),
+            approved_by=actor_names.get(getattr(invoice, "approved_by_user_id", None)),
+            posted_by=actor_names.get(getattr(invoice, "posted_by_user_id", None)),
+        )
         inclusive_vat_total = sum(inclusive_tax_by_line.values(), Decimal("0"))
         if inclusive_vat_total > 0:
             display_subtotal = (invoice.subtotal or Decimal("0")) + inclusive_vat_total
