@@ -458,47 +458,9 @@
         {% set doc_status = invoice.status | replace('_', ' ') | title %}
         {% include "partials/_document_header.html" %}
         <div class="document-header">
-            {# Invoice Dates Row #}
-            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Created</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.created_at | default("-") }}</div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Invoice Date</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.invoice_date }}</div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Due Date</div>
-                    <div class="mt-1 font-medium {% if invoice.is_overdue %}text-red-600 dark:text-red-400{% else %}text-slate-900 dark:text-white{% endif %}">
-                        {{ invoice.due_date }}
-                        {% if invoice.is_overdue %}
-                        <span class="ml-1 text-xs">(Overdue)</span>
-                        {% endif %}
-                    </div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Payment Terms</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.payment_terms if invoice.payment_terms else "Net 30" }}</div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Currency</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.currency if invoice.currency else "NGN" }}</div>
-                </div>
-            </div>
-
-            {% if invoice.purpose %}
-            <div class="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">
-                <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Purpose</div>
-                <div class="mt-2 text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">{{ invoice.purpose }}</div>
-            </div>
-            {% endif %}
-        </div>
-
-        <div class="document-body">
-            <div class="grid lg:grid-cols-3 lg:gap-6">
+            <div class="grid gap-6 lg:grid-cols-2">
                 {# Bill To Section #}
-                <div class="document-section min-w-0 {% if org_tin or invoice.customer_tin %}lg:col-span-2{% else %}lg:col-span-3{% endif %}">
+                <div class="min-w-0">
                     <div class="document-section-title">Bill To</div>
                     <div class="document-row">
                         <span class="document-row-label">Customer</span>
@@ -531,6 +493,47 @@
                     {% endif %}
                 </div>
 
+                {# Creation Details #}
+                <div class="grid min-w-0 grid-cols-1 content-start gap-4 border-t border-slate-200 pt-6 dark:border-slate-700 sm:grid-cols-2 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Created</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.created_at | default("-") }}</div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Invoice Date</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.invoice_date }}</div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Due Date</div>
+                        <div class="mt-1 font-medium {% if invoice.is_overdue %}text-red-600 dark:text-red-400{% else %}text-slate-900 dark:text-white{% endif %}">
+                            {{ invoice.due_date }}
+                            {% if invoice.is_overdue %}
+                            <span class="ml-1 text-xs">(Overdue)</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Payment Terms</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.payment_terms if invoice.payment_terms else "Net 30" }}</div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Currency</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.currency if invoice.currency else "NGN" }}</div>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="document-body">
+            {% if invoice.purpose or org_tin or invoice.customer_tin %}
+            <div class="grid gap-6 {% if invoice.purpose and (org_tin or invoice.customer_tin) %}lg:grid-cols-2{% endif %}">
+                {% if invoice.purpose %}
+                <div class="document-section min-w-0">
+                    <div class="document-section-title">Purpose</div>
+                    <div class="whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-200">{{ invoice.purpose }}</div>
+                </div>
+                {% endif %}
                 {% if org_tin or invoice.customer_tin %}
                 <div class="document-section min-w-0">
                     <div class="document-section-title">Tax Information</div>
@@ -549,6 +552,7 @@
                 </div>
                 {% endif %}
             </div>
+            {% endif %}
 
             {# Invoice Lines Section #}
             <div class="document-section">

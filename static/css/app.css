@@ -5969,6 +5969,10 @@ a.stat-hero-link:active { transform: scale(0.98); }
     flex-wrap: wrap;
 }
 
+.content-start {
+    align-content: flex-start;
+}
+
 .items-start {
     align-items: flex-start;
 }
@@ -14465,6 +14469,14 @@ a.stat-hero-link:active { transform: scale(0.98); }
         gap: 2rem;
     }
 
+    .lg\:border-l {
+        border-left-width: 1px;
+    }
+
+    .lg\:border-t-0 {
+        border-top-width: 0px;
+    }
+
     .lg\:p-10 {
         padding: 2.5rem;
     }
@@ -14474,8 +14486,16 @@ a.stat-hero-link:active { transform: scale(0.98); }
         padding-right: 2rem;
     }
 
+    .lg\:pl-6 {
+        padding-left: 1.5rem;
+    }
+
     .lg\:pl-8 {
         padding-left: 2rem;
+    }
+
+    .lg\:pt-0 {
+        padding-top: 0px;
     }
 
     .lg\:pt-28 {
