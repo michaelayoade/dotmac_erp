@@ -44,3 +44,64 @@ def test_invoice_print_logo_uses_print_logo_url_when_present():
 
     assert 'src="/files/branding/invoice-print-logo.png"' in html
     assert 'src="/files/branding/report-logo.png"' not in html
+
+
+def test_shared_print_sheet_supports_purchase_orders():
+    html = templates.env.get_template(
+        "finance/partials/_document_print_sheet.html"
+    ).render(
+        print_document=SimpleNamespace(
+            po_number="PO-2026-12-0001",
+            po_date="01/12/2026",
+            expected_delivery_date="02/12/2026",
+            currency_code="NGN",
+            subtotal="901,000.00",
+            tax_amount="0.00",
+            total_amount="901,000.00",
+            terms_and_conditions="Supply and installation",
+        ),
+        print_document_type="purchase_order",
+        print_party=SimpleNamespace(
+            supplier_name="Bsonz-Technology",
+            supplier_code="SUP-001",
+            email="supplier@example.com",
+            phone="09000000000",
+        ),
+        print_lines=[],
+        print_logo_url="/files/branding/report-logo.png",
+        print_org_name="Dotmac Technologies Ltd",
+        print_org_address="Abuja",
+        print_org_phone="+234 800 000 0000",
+    )
+
+    assert 'class="invoice-print-sheet"' in html
+    assert "PO-2026-12-0001" in html
+    assert "Bsonz-Technology" in html
+    assert "print-summary-section" in html
+
+
+def test_shared_print_sheet_shows_supplier_invoice_currency():
+    html = templates.env.get_template(
+        "finance/partials/_document_print_sheet.html"
+    ).render(
+        print_document=SimpleNamespace(
+            invoice_number="AP-2026-12-0001",
+            invoice_date="01/12/2026",
+            due_date="31/12/2026",
+            currency_code="NGN",
+            subtotal="1,000.00",
+            tax_amount="0.00",
+            total_amount="1,000.00",
+            amount_paid="0.00",
+            balance="1,000.00",
+        ),
+        print_document_type="supplier_invoice",
+        print_party=SimpleNamespace(supplier_name="Example Supplier"),
+        print_lines=[],
+        print_logo_url="",
+        print_org_name="Dotmac Technologies Ltd",
+        print_org_address="",
+        print_org_phone="",
+    )
+
+    assert "Currency: NGN" in html

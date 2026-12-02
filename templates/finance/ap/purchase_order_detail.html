@@ -17,6 +17,16 @@
 
 {% block content %}
 {% if order %}
+{% set print_document = order %}
+{% set print_document_type = 'purchase_order' %}
+{% set print_party = supplier %}
+{% set print_lines = lines %}
+{% set print_logo_url = (org_branding.report_logo_url if org_branding is defined and org_branding and org_branding.report_logo_url else (brand.logo_url if brand is defined and brand and brand.logo_url else '')) %}
+{% set print_org_name = organization.legal_name if organization is defined and organization and organization.legal_name else 'Dotmac Technologies Ltd' %}
+{% set print_org_address = organization.address if organization is defined and organization and organization.address else '' %}
+{% set print_org_phone = organization.phone if organization is defined and organization and organization.phone else '' %}
+{% include "finance/partials/_document_print_sheet.html" %}
+<div class="invoice-screen-view">
 <div class="space-y-8 pb-12">
     <!-- Header -->
     <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 stagger-in" style="animation-delay: 0ms;">
@@ -33,6 +43,10 @@
             </div>
         </div>
         <div class="flex flex-wrap items-center gap-3">
+            <button type="button" onclick="window.print()" class="btn btn-secondary" aria-label="Print purchase order" title="Print purchase order">
+                {{ icon_svg("printer", "h-4 w-4 mr-2") }}
+                Print PDF
+            </button>
             {% if order.status == 'DRAFT' %}
             <a href="/finance/ap/purchase-orders/{{ order.po_id }}/edit" class="btn btn-ghost">
                 {{ icon_svg("edit", "h-4 w-4 mr-2") }}
@@ -353,6 +367,7 @@
             </div>
         </div>
     </div>
+</div>
 </div>
 
 {% else %}
