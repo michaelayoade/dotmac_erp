@@ -453,7 +453,7 @@
 
     {# Payment History - Only show if there are payments #}
     {% if payments and payments|length > 0 %}
-    <div class="card print:break-inside-avoid">
+    <div class="card p-6 print:break-inside-avoid">
         <h3 class="mb-4 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
             {{ icon_svg("cash", "h-4 w-4") }}
             Payment History
@@ -494,7 +494,7 @@
     {% endif %}
 
     {# Comments Section #}
-    <div id="comments" class="card print:hidden">
+    <div id="comments" class="card p-6 print:hidden">
         <div class="flex items-center justify-between mb-4">
             <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -538,7 +538,7 @@
     </div>
 
     {# Attachments Section #}
-    <div class="card print:hidden" x-data="{ showUpload: false }">
+    <div class="card p-6 print:hidden" x-data="{ showUpload: false }">
         <div class="flex items-center justify-between mb-4">
             <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {{ icon_svg("paperclip", "h-4 w-4") }}
