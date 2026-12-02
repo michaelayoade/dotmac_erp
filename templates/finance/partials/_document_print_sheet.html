@@ -28,7 +28,7 @@
             <div class="print-party-name">{{ party.supplier_name if party and party.supplier_name else (party.supplier_name if party else '') }}</div>
             <div class="print-party-meta">
                 {% if is_po %}<span>Expected delivery: {{ doc.expected_delivery_date or '-' }}</span>{% else %}<span>Due: {{ doc.due_date }}</span>{% endif %}
-                <span>Currency: {{ doc.currency_code if is_po else doc.currency }}</span>
+                <span>Currency: {{ doc.currency_code }}</span>
                 {% if party and party.supplier_code %}<span>Supplier Code: {{ party.supplier_code }}</span>{% endif %}
             </div>
             {% if party and party.email %}<div class="print-party-address">{{ party.email }}{% if party.phone %} · {{ party.phone }}{% endif %}</div>{% endif %}

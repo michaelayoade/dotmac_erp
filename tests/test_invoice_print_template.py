@@ -78,3 +78,30 @@ def test_shared_print_sheet_supports_purchase_orders():
     assert "PO-2026-12-0001" in html
     assert "Bsonz-Technology" in html
     assert "print-summary-section" in html
+
+
+def test_shared_print_sheet_shows_supplier_invoice_currency():
+    html = templates.env.get_template(
+        "finance/partials/_document_print_sheet.html"
+    ).render(
+        print_document=SimpleNamespace(
+            invoice_number="AP-2026-12-0001",
+            invoice_date="01/12/2026",
+            due_date="31/12/2026",
+            currency_code="NGN",
+            subtotal="1,000.00",
+            tax_amount="0.00",
+            total_amount="1,000.00",
+            amount_paid="0.00",
+            balance="1,000.00",
+        ),
+        print_document_type="supplier_invoice",
+        print_party=SimpleNamespace(supplier_name="Example Supplier"),
+        print_lines=[],
+        print_logo_url="",
+        print_org_name="Dotmac Technologies Ltd",
+        print_org_address="",
+        print_org_phone="",
+    )
+
+    assert "Currency: NGN" in html
