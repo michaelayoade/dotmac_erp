@@ -1,1 +1,380 @@
-{% extends "finance/base_finance.html" %}\n{% from "components/macros.html" import status_badge, empty_state, icon_svg %}\n\n{% block page_title %}{{ order.po_number if order else "PO Not Found" }}{% endblock %}\n\n{% block breadcrumbs %}\n<nav class="text-sm text-slate-500 dark:text-slate-400" aria-label="Breadcrumb">\n    <ol class="flex items-center gap-2">\n        <li><a href="/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Dashboard</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Finance</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Accounts Payable</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap/purchase-orders" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Purchase Orders</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <span class="font-medium text-slate-900 dark:text-white" aria-current="page">{{ order.po_number if order else "Not Found" }}</span></li>\n    </ol>\n</nav>\n{% endblock %}\n\n{% block content %}\n{% if order %}\n{% set print_document = order %}\n{% set print_document_type = 'purchase_order' %}\n{% set print_party = supplier %}\n{% set print_lines = lines %}\n{% set print_logo_url = (org_branding.report_logo_url if org_branding is defined and org_branding and org_branding.report_logo_url else (brand.logo_url if brand is defined and brand and brand.logo_url else '')) %}\n{% set print_org_name = organization.legal_name if organization is defined and organization and organization.legal_name else 'Dotmac Technologies Ltd' %}\n{% set print_org_address = organization.address if organization is defined and organization and organization.address else '' %}\n{% set print_org_phone = organization.phone if organization is defined and organization and organization.phone else '' %}\n{% include "finance/partials/_document_print_sheet.html" %}\n<div class="invoice-screen-view">\n<div class="space-y-8 pb-12">\n    <!-- Header -->\n    <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 stagger-in" style="animation-delay: 0ms;">\n        <div class="flex items-start gap-4">\n            <div class="flex h-14 w-14 items-center justify-center rounded-xl bg-indigo-100 dark:bg-indigo-900/30">\n                {{ icon_svg("clipboard-list", "h-7 w-7 text-indigo-600 dark:text-indigo-400", stroke_width="1.5") }}\n            </div>\n            <div>\n                <div class="flex items-center gap-3">\n                    <h2 class="text-2xl font-bold text-slate-900 dark:text-white font-display">{{ order.po_number }}</h2>\n                    {{ status_badge(order.status | default('draft'), 'sm') }}\n                </div>\n                <p class="mt-1 text-lg text-slate-500 dark:text-slate-400">{{ order.supplier_name }}</p>\n            </div>\n        </div>\n        <div class="flex flex-wrap items-center gap-3">\n            <button type="button" onclick="window.print()" class="btn btn-secondary" aria-label="Print purchase order" title="Print purchase order">\n                {{ icon_svg("printer", "h-4 w-4 mr-2") }}\n                Print PDF\n            </button>\n            {% if order.status == 'DRAFT' %}\n            <a href="/finance/ap/purchase-orders/{{ order.po_id }}/edit" class="btn btn-ghost">\n                {{ icon_svg("edit", "h-4 w-4 mr-2") }}\n                Edit\n            </a>\n            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/delete" method="POST" class="inline"\n                  onsubmit="return confirm('Are you sure you want to delete this purchase order? This action cannot be undone.');">\n                {{ request.state.csrf_form | safe }}\n                <button type="submit" class="btn btn-danger-outline">\n                    {{ icon_svg("trash", "h-4 w-4 mr-2") }}\n                    Delete\n                </button>\n            </form>\n            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/submit" method="POST" class="inline">\n                {{ request.state.csrf_form | safe }}\n                <button type="submit" class="btn btn-primary">\n                    {{ icon_svg("chevron-right", "h-4 w-4 mr-2") }}\n                    Submit for Approval\n                </button>\n            </form>\n            {% elif order.status == 'PENDING_APPROVAL' %}\n            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/approve" method="POST" class="inline">\n                {{ request.state.csrf_form | safe }}\n                <button type="submit" class="btn btn-primary">\n                    {{ icon_svg("check", "h-4 w-4 mr-2") }}\n                    Approve\n                </button>\n            </form>\n            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/cancel" method="POST" class="inline">\n                {{ request.state.csrf_form | safe }}\n                <button type="submit" class="btn btn-ghost text-red-600 hover:text-red-700">\n                    {{ icon_svg("x-mark", "h-4 w-4 mr-2") }}\n                    Cancel\n                </button>\n            </form>\n            {% elif order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] %}\n            <a href="/finance/ap/invoices/new?po_id={{ order.po_id }}" class="btn btn-secondary">\n                {{ icon_svg("document", "h-4 w-4 mr-2") }}\n                Create Invoice\n            </a>\n            <a href="/finance/ap/goods-receipts/new?po_id={{ order.po_id }}" class="btn btn-primary">\n                {{ icon_svg("box", "h-4 w-4 mr-2") }}\n                Receive Goods\n            </a>\n            {% endif %}\n            <a href="/finance/ap/purchase-orders" class="btn btn-ghost">\n                {{ icon_svg("arrow-left", "h-4 w-4 mr-2") }}\n                Back to List\n            </a>\n        </div>\n    </div>\n\n    {% if error %}\n    <div class="rounded-xl bg-red-50 border border-red-200 p-4 dark:bg-red-900/20 dark:border-red-800 stagger-in" style="animation-delay: 25ms;">\n        <div class="flex items-start gap-3">\n            {{ icon_svg("exclamation-circle", "h-5 w-5 text-red-600 dark:text-red-400 mt-0.5") }}\n            <p class="text-sm text-red-700 dark:text-red-300">{{ error }}</p>\n        </div>\n    </div>\n    {% endif %}\n\n    <!-- Quick Stats -->\n    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:grid-cols-4 stagger-in" style="animation-delay: 50ms;">\n        <div class="card p-4">\n            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">PO Date</p>\n            <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{{ order.po_date }}</p>\n        </div>\n        <div class="card p-4">\n            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Expected Delivery</p>\n            <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{{ order.expected_delivery_date or '-' }}</p>\n        </div>\n        <div class="card p-4">\n            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Total Amount</p>\n            <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{{ order.total_amount }}</p>\n        </div>\n        <div class="card p-4">\n            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Amount Received</p>\n            <p class="mt-1 text-lg font-semibold text-emerald-600 dark:text-emerald-400">{{ order.amount_received }}</p>\n        </div>\n    </div>\n\n    <div class="grid gap-8 lg:grid-cols-3">\n        <!-- Order Details -->\n        <div class="lg:col-span-2 space-y-6">\n            <!-- Order Lines -->\n            <div class="card stagger-in" style="animation-delay: 100ms;">\n                <div class="card-header border-b border-slate-100 dark:border-slate-700">\n                    <div class="flex items-center gap-4">\n                        <div class="card-icon bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400">\n                            {{ icon_svg("clipboard", "h-5 w-5", stroke_width="1.5") }}\n                        </div>\n                        <div>\n                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Order Lines</h2>\n                            <p class="text-sm text-slate-500 dark:text-slate-400">{{ lines | length }} line(s)</p>\n                        </div>\n                    </div>\n                </div>\n                <div class="table-container">\n                    <table class="table">\n                        <thead>\n                            <tr class="bg-slate-50 dark:bg-slate-800/50">\n                                <th scope="col">#</th>\n                                <th scope="col">Description</th>\n                                <th scope="col" class="text-right">Qty Ordered</th>\n                                <th scope="col" class="text-right">Qty Received</th>\n                                <th scope="col" class="text-right">Unit Price</th>\n                                <th scope="col" class="text-right">Amount</th>\n                            </tr>\n                        </thead>\n                        <tbody>\n                            {% for line in lines %}\n                            <tr>\n                                <td class="text-sm text-slate-500 dark:text-slate-400">{{ line.line_number }}</td>\n                                <td>\n                                    <p class="text-sm font-medium text-slate-900 dark:text-white">{{ line.description }}</p>\n                                </td>\n                                <td class="table-cell-amount">{{ line.quantity_ordered }}</td>\n                                <td class="table-cell-amount {{ 'text-emerald-600 dark:text-emerald-400' if line.quantity_received == line.quantity_ordered else 'text-slate-600 dark:text-slate-300' }}">{{ line.quantity_received }}</td>\n                                <td class="table-cell-amount">{{ line.unit_price }}</td>\n                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ line.line_amount }}</td>\n                            </tr>\n                            {% else %}\n                            <tr>\n                                <td colspan="6" class="py-12 text-center text-sm text-slate-500 dark:text-slate-400">\n                                    No lines on this purchase order\n                                </td>\n                            </tr>\n                            {% endfor %}\n                        </tbody>\n                        {% if lines %}\n                        <tfoot class="border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">\n                            <tr>\n                                <td colspan="5" class="text-right text-sm font-medium text-slate-500 dark:text-slate-400">Subtotal</td>\n                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ order.subtotal }}</td>\n                            </tr>\n                            <tr>\n                                <td colspan="5" class="text-right text-sm font-medium text-slate-500 dark:text-slate-400">Tax</td>\n                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ order.tax_amount }}</td>\n                            </tr>\n                            <tr class="border-t border-slate-200 dark:border-slate-700">\n                                <td colspan="5" class="text-right text-sm font-bold text-slate-900 dark:text-white">Total</td>\n                                <td class="table-cell-amount font-bold text-slate-900 dark:text-white">{{ order.total_amount }}</td>\n                            </tr>\n                        </tfoot>\n                        {% endif %}\n                    </table>\n                </div>\n            </div>\n\n            <!-- Terms & Conditions -->\n            {% if order.terms_and_conditions %}\n            <div class="card stagger-in" style="animation-delay: 150ms;">\n                <div class="card-header border-b border-slate-100 dark:border-slate-700">\n                    <div class="flex items-center gap-4">\n                        <div class="card-icon bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-400">\n                            {{ icon_svg("document", "h-5 w-5", stroke_width="1.5") }}\n                        </div>\n                        <div>\n                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Terms & Conditions</h2>\n                        </div>\n                    </div>\n                </div>\n                <div class="p-6">\n                    <p class="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{{ order.terms_and_conditions }}</p>\n                </div>\n            </div>\n            {% endif %}\n\n            <!-- Goods Receipts -->\n            <div class="card stagger-in" style="animation-delay: 175ms;">\n                <div class="card-header border-b border-slate-100 dark:border-slate-700">\n                    <div class="flex items-center justify-between">\n                        <div class="flex items-center gap-4">\n                            <div class="card-icon bg-teal-50 text-teal-600 dark:bg-teal-900/30 dark:text-teal-400">\n                                {{ icon_svg("box", "h-5 w-5", stroke_width="1.5") }}\n                            </div>\n                            <div>\n                                <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Goods Receipts</h2>\n                                <p class="text-sm text-slate-500 dark:text-slate-400">{{ goods_receipts | length }} receipt(s)</p>\n                            </div>\n                        </div>\n                        {% if order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] %}\n                        <a href="/finance/ap/goods-receipts/new?po_id={{ order.po_id }}" class="text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400">\n                            + Add Receipt\n                        </a>\n                        {% endif %}\n                    </div>\n                </div>\n                <div class="divide-y divide-slate-100 dark:divide-slate-700">\n                    {% for receipt in goods_receipts %}\n                    <a href="/finance/ap/goods-receipts/{{ receipt.receipt_id }}" class="flex items-center justify-between p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">\n                        <div class="flex items-center gap-3">\n                            <div class="flex h-9 w-9 items-center justify-center rounded-lg\n                                {% if receipt.status == 'ACCEPTED' %}bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400\n                                {% elif receipt.status == 'INSPECTING' %}bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400\n                                {% elif receipt.status == 'REJECTED' %}bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400\n                                {% else %}bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400{% endif %}">\n                                {{ icon_svg("box", "h-4 w-4") }}\n                            </div>\n                            <div>\n                                <p class="font-mono text-sm font-medium text-slate-900 dark:text-white">{{ receipt.receipt_number }}</p>\n                                <p class="text-xs text-slate-500 dark:text-slate-400">{{ receipt.receipt_date }} &middot; {{ receipt.line_count }} line(s)</p>\n                            </div>\n                        </div>\n                        <div class="flex items-center gap-2">\n                            {{ status_badge(receipt.status | default('received'), 'sm') }}\n                            {{ icon_svg("chevron-right", "h-4 w-4 text-slate-400") }}\n                        </div>\n                    </a>\n                    {% else %}\n                    <div class="p-6 text-center">\n                        {{ empty_state(\n                            'No goods receipts yet',\n                            'Record the first receipt to track inbound items.',\n                            'inbox',\n                            'Record goods receipt' if order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] else none,\n                            '/finance/ap/goods-receipts/new?po_id=' ~ order.po_id if order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] else none\n                        ) }}\n                    </div>\n                    {% endfor %}\n                </div>\n            </div>\n\n            <!-- Attachments -->\n            <div class="stagger-in" style="animation-delay: 200ms;">\n                {% set upload_url = "/finance/ap/purchase-orders/" ~ order.po_id ~ "/attachments" %}\n                {% set delete_base_url = "/finance/ap/attachments" %}\n                {% include "finance/partials/_attachments.html" %}\n            </div>\n\n            <div class="stagger-in" style="animation-delay: 225ms;">\n                {% include "finance/ap/_recent_activity.html" %}\n            </div>\n        </div>\n\n        <!-- Sidebar -->\n        <div class="space-y-6">\n            <!-- Supplier Info -->\n            <div class="card stagger-in" style="animation-delay: 200ms;">\n                <div class="card-header border-b border-slate-100 dark:border-slate-700">\n                    <div class="flex items-center gap-4">\n                        <div class="card-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400">\n                            {{ icon_svg("building", "h-5 w-5", stroke_width="1.5") }}\n                        </div>\n                        <div>\n                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Supplier</h2>\n                        </div>\n                    </div>\n                </div>\n                <div class="p-6">\n                    {% if supplier %}\n                    <dl class="space-y-4">\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Name</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">\n                                <a href="/finance/ap/suppliers/{{ supplier.supplier_id }}" class="text-primary-600 hover:text-primary-700 dark:text-primary-400">\n                                    {{ supplier.supplier_name }}\n                                </a>\n                            </dd>\n                        </div>\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Code</dt>\n                            <dd class="mt-1 font-mono text-sm text-slate-900 dark:text-white">{{ supplier.supplier_code }}</dd>\n                        </div>\n                        {% if supplier.email %}\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Email</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ supplier.email }}</dd>\n                        </div>\n                        {% endif %}\n                        {% if supplier.phone %}\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Phone</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ supplier.phone }}</dd>\n                        </div>\n                        {% endif %}\n                    </dl>\n                    {% else %}\n                    <p class="text-sm text-slate-500 dark:text-slate-400">Supplier information not available</p>\n                    {% endif %}\n                </div>\n            </div>\n\n            <!-- Order Info -->\n            <div class="card stagger-in" style="animation-delay: 250ms;">\n                <div class="card-header border-b border-slate-100 dark:border-slate-700">\n                    <div class="flex items-center gap-4">\n                        <div class="card-icon bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400">\n                            {{ icon_svg("information-circle", "h-5 w-5", stroke_width="1.5") }}\n                        </div>\n                        <div>\n                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Order Info</h2>\n                        </div>\n                    </div>\n                </div>\n                <div class="p-6">\n                    <dl class="space-y-4">\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Currency</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.currency_code }}</dd>\n                        </div>\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Amount Invoiced</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.amount_invoiced }}</dd>\n                        </div>\n                        {% if order.approved_at %}\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Approved At</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.approved_at | format_datetime }}</dd>\n                        </div>\n                        {% endif %}\n                        <div>\n                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Created At</dt>\n                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.created_at | format_datetime if order.created_at else '-' }}</dd>\n                        </div>\n                    </dl>\n                </div>\n            </div>\n        </div>\n    </div>\n</div>\n</div>\n\n{% else %}\n<!-- Order Not Found -->\n<div class="py-12">\n    {{ empty_state('Purchase order not found', "The purchase order you're looking for doesn't exist or has been removed.", 'document', 'Back to Purchase Orders', '/finance/ap/purchase-orders') }}\n</div>\n{% endif %}\n{% endblock %}\n
+{% extends "finance/base_finance.html" %}
+{% from "components/macros.html" import status_badge, empty_state, icon_svg %}
+
+{% block page_title %}{{ order.po_number if order else "PO Not Found" }}{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="text-sm text-slate-500 dark:text-slate-400" aria-label="Breadcrumb">
+    <ol class="flex items-center gap-2">
+        <li><a href="/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Dashboard</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Finance</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Accounts Payable</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap/purchase-orders" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Purchase Orders</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <span class="font-medium text-slate-900 dark:text-white" aria-current="page">{{ order.po_number if order else "Not Found" }}</span></li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block content %}
+{% if order %}
+{% set print_document = order %}
+{% set print_document_type = 'purchase_order' %}
+{% set print_party = supplier %}
+{% set print_lines = lines %}
+{% set print_logo_url = (org_branding.report_logo_url if org_branding is defined and org_branding and org_branding.report_logo_url else (brand.logo_url if brand is defined and brand and brand.logo_url else '')) %}
+{% set print_org_name = organization.legal_name if organization is defined and organization and organization.legal_name else 'Dotmac Technologies Ltd' %}
+{% set print_org_address = organization.address if organization is defined and organization and organization.address else '' %}
+{% set print_org_phone = organization.phone if organization is defined and organization and organization.phone else '' %}
+{% include "finance/partials/_document_print_sheet.html" %}
+<div class="invoice-screen-view">
+<div class="space-y-8 pb-12">
+    <!-- Header -->
+    <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4 stagger-in" style="animation-delay: 0ms;">
+        <div class="flex items-start gap-4">
+            <div class="flex h-14 w-14 items-center justify-center rounded-xl bg-indigo-100 dark:bg-indigo-900/30">
+                {{ icon_svg("clipboard-list", "h-7 w-7 text-indigo-600 dark:text-indigo-400", stroke_width="1.5") }}
+            </div>
+            <div>
+                <div class="flex items-center gap-3">
+                    <h2 class="text-2xl font-bold text-slate-900 dark:text-white font-display">{{ order.po_number }}</h2>
+                    {{ status_badge(order.status | default('draft'), 'sm') }}
+                </div>
+                <p class="mt-1 text-lg text-slate-500 dark:text-slate-400">{{ order.supplier_name }}</p>
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+            <button type="button" onclick="window.print()" class="btn btn-secondary" aria-label="Print purchase order" title="Print purchase order">
+                {{ icon_svg("printer", "h-4 w-4 mr-2") }}
+                Print PDF
+            </button>
+            {% if order.status == 'DRAFT' %}
+            <a href="/finance/ap/purchase-orders/{{ order.po_id }}/edit" class="btn btn-ghost">
+                {{ icon_svg("edit", "h-4 w-4 mr-2") }}
+                Edit
+            </a>
+            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/delete" method="POST" class="inline"
+                  onsubmit="return confirm('Are you sure you want to delete this purchase order? This action cannot be undone.');">
+                {{ request.state.csrf_form | safe }}
+                <button type="submit" class="btn btn-danger-outline">
+                    {{ icon_svg("trash", "h-4 w-4 mr-2") }}
+                    Delete
+                </button>
+            </form>
+            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/submit" method="POST" class="inline">
+                {{ request.state.csrf_form | safe }}
+                <button type="submit" class="btn btn-primary">
+                    {{ icon_svg("chevron-right", "h-4 w-4 mr-2") }}
+                    Submit for Approval
+                </button>
+            </form>
+            {% elif order.status == 'PENDING_APPROVAL' %}
+            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/approve" method="POST" class="inline">
+                {{ request.state.csrf_form | safe }}
+                <button type="submit" class="btn btn-primary">
+                    {{ icon_svg("check", "h-4 w-4 mr-2") }}
+                    Approve
+                </button>
+            </form>
+            <form action="/finance/ap/purchase-orders/{{ order.po_id }}/cancel" method="POST" class="inline">
+                {{ request.state.csrf_form | safe }}
+                <button type="submit" class="btn btn-ghost text-red-600 hover:text-red-700">
+                    {{ icon_svg("x-mark", "h-4 w-4 mr-2") }}
+                    Cancel
+                </button>
+            </form>
+            {% elif order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] %}
+            <a href="/finance/ap/invoices/new?po_id={{ order.po_id }}" class="btn btn-secondary">
+                {{ icon_svg("document", "h-4 w-4 mr-2") }}
+                Create Invoice
+            </a>
+            <a href="/finance/ap/goods-receipts/new?po_id={{ order.po_id }}" class="btn btn-primary">
+                {{ icon_svg("box", "h-4 w-4 mr-2") }}
+                Receive Goods
+            </a>
+            {% endif %}
+            <a href="/finance/ap/purchase-orders" class="btn btn-ghost">
+                {{ icon_svg("arrow-left", "h-4 w-4 mr-2") }}
+                Back to List
+            </a>
+        </div>
+    </div>
+
+    {% if error %}
+    <div class="rounded-xl bg-red-50 border border-red-200 p-4 dark:bg-red-900/20 dark:border-red-800 stagger-in" style="animation-delay: 25ms;">
+        <div class="flex items-start gap-3">
+            {{ icon_svg("exclamation-circle", "h-5 w-5 text-red-600 dark:text-red-400 mt-0.5") }}
+            <p class="text-sm text-red-700 dark:text-red-300">{{ error }}</p>
+        </div>
+    </div>
+    {% endif %}
+
+    <!-- Quick Stats -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4 sm:grid-cols-4 stagger-in" style="animation-delay: 50ms;">
+        <div class="card p-4">
+            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">PO Date</p>
+            <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{{ order.po_date }}</p>
+        </div>
+        <div class="card p-4">
+            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Expected Delivery</p>
+            <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{{ order.expected_delivery_date or '-' }}</p>
+        </div>
+        <div class="card p-4">
+            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Total Amount</p>
+            <p class="mt-1 text-lg font-semibold text-slate-900 dark:text-white">{{ order.total_amount }}</p>
+        </div>
+        <div class="card p-4">
+            <p class="text-sm font-medium text-slate-500 dark:text-slate-400">Amount Received</p>
+            <p class="mt-1 text-lg font-semibold text-emerald-600 dark:text-emerald-400">{{ order.amount_received }}</p>
+        </div>
+    </div>
+
+    <div class="grid gap-8 lg:grid-cols-3">
+        <!-- Order Details -->
+        <div class="lg:col-span-2 space-y-6">
+            <!-- Order Lines -->
+            <div class="card stagger-in" style="animation-delay: 100ms;">
+                <div class="card-header border-b border-slate-100 dark:border-slate-700">
+                    <div class="flex items-center gap-4">
+                        <div class="card-icon bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400">
+                            {{ icon_svg("clipboard", "h-5 w-5", stroke_width="1.5") }}
+                        </div>
+                        <div>
+                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Order Lines</h2>
+                            <p class="text-sm text-slate-500 dark:text-slate-400">{{ lines | length }} line(s)</p>
+                        </div>
+                    </div>
+                </div>
+                <div class="table-container">
+                    <table class="table">
+                        <thead>
+                            <tr class="bg-slate-50 dark:bg-slate-800/50">
+                                <th scope="col">#</th>
+                                <th scope="col">Description</th>
+                                <th scope="col" class="text-right">Qty Ordered</th>
+                                <th scope="col" class="text-right">Qty Received</th>
+                                <th scope="col" class="text-right">Unit Price</th>
+                                <th scope="col" class="text-right">Amount</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for line in lines %}
+                            <tr>
+                                <td class="text-sm text-slate-500 dark:text-slate-400">{{ line.line_number }}</td>
+                                <td>
+                                    <p class="text-sm font-medium text-slate-900 dark:text-white">{{ line.description }}</p>
+                                </td>
+                                <td class="table-cell-amount">{{ line.quantity_ordered }}</td>
+                                <td class="table-cell-amount {{ 'text-emerald-600 dark:text-emerald-400' if line.quantity_received == line.quantity_ordered else 'text-slate-600 dark:text-slate-300' }}">{{ line.quantity_received }}</td>
+                                <td class="table-cell-amount">{{ line.unit_price }}</td>
+                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ line.line_amount }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="6" class="py-12 text-center text-sm text-slate-500 dark:text-slate-400">
+                                    No lines on this purchase order
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                        {% if lines %}
+                        <tfoot class="border-t border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/50">
+                            <tr>
+                                <td colspan="5" class="text-right text-sm font-medium text-slate-500 dark:text-slate-400">Subtotal</td>
+                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ order.subtotal }}</td>
+                            </tr>
+                            <tr>
+                                <td colspan="5" class="text-right text-sm font-medium text-slate-500 dark:text-slate-400">Tax</td>
+                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ order.tax_amount }}</td>
+                            </tr>
+                            <tr class="border-t border-slate-200 dark:border-slate-700">
+                                <td colspan="5" class="text-right text-sm font-bold text-slate-900 dark:text-white">Total</td>
+                                <td class="table-cell-amount font-bold text-slate-900 dark:text-white">{{ order.total_amount }}</td>
+                            </tr>
+                        </tfoot>
+                        {% endif %}
+                    </table>
+                </div>
+            </div>
+
+            <!-- Terms & Conditions -->
+            {% if order.terms_and_conditions %}
+            <div class="card stagger-in" style="animation-delay: 150ms;">
+                <div class="card-header border-b border-slate-100 dark:border-slate-700">
+                    <div class="flex items-center gap-4">
+                        <div class="card-icon bg-slate-100 text-slate-600 dark:bg-slate-700 dark:text-slate-400">
+                            {{ icon_svg("document", "h-5 w-5", stroke_width="1.5") }}
+                        </div>
+                        <div>
+                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Terms & Conditions</h2>
+                        </div>
+                    </div>
+                </div>
+                <div class="p-6">
+                    <p class="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{{ order.terms_and_conditions }}</p>
+                </div>
+            </div>
+            {% endif %}
+
+            <!-- Goods Receipts -->
+            <div class="card stagger-in" style="animation-delay: 175ms;">
+                <div class="card-header border-b border-slate-100 dark:border-slate-700">
+                    <div class="flex items-center justify-between">
+                        <div class="flex items-center gap-4">
+                            <div class="card-icon bg-teal-50 text-teal-600 dark:bg-teal-900/30 dark:text-teal-400">
+                                {{ icon_svg("box", "h-5 w-5", stroke_width="1.5") }}
+                            </div>
+                            <div>
+                                <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Goods Receipts</h2>
+                                <p class="text-sm text-slate-500 dark:text-slate-400">{{ goods_receipts | length }} receipt(s)</p>
+                            </div>
+                        </div>
+                        {% if order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] %}
+                        <a href="/finance/ap/goods-receipts/new?po_id={{ order.po_id }}" class="text-sm font-medium text-primary-600 hover:text-primary-700 dark:text-primary-400">
+                            + Add Receipt
+                        </a>
+                        {% endif %}
+                    </div>
+                </div>
+                <div class="divide-y divide-slate-100 dark:divide-slate-700">
+                    {% for receipt in goods_receipts %}
+                    <a href="/finance/ap/goods-receipts/{{ receipt.receipt_id }}" class="flex items-center justify-between p-4 hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors">
+                        <div class="flex items-center gap-3">
+                            <div class="flex h-9 w-9 items-center justify-center rounded-lg
+                                {% if receipt.status == 'ACCEPTED' %}bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400
+                                {% elif receipt.status == 'INSPECTING' %}bg-amber-100 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400
+                                {% elif receipt.status == 'REJECTED' %}bg-rose-100 text-rose-600 dark:bg-rose-900/30 dark:text-rose-400
+                                {% else %}bg-blue-100 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400{% endif %}">
+                                {{ icon_svg("box", "h-4 w-4") }}
+                            </div>
+                            <div>
+                                <p class="font-mono text-sm font-medium text-slate-900 dark:text-white">{{ receipt.receipt_number }}</p>
+                                <p class="text-xs text-slate-500 dark:text-slate-400">{{ receipt.receipt_date }} &middot; {{ receipt.line_count }} line(s)</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            {{ status_badge(receipt.status | default('received'), 'sm') }}
+                            {{ icon_svg("chevron-right", "h-4 w-4 text-slate-400") }}
+                        </div>
+                    </a>
+                    {% else %}
+                    <div class="p-6 text-center">
+                        {{ empty_state(
+                            'No goods receipts yet',
+                            'Record the first receipt to track inbound items.',
+                            'inbox',
+                            'Record goods receipt' if order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] else none,
+                            '/finance/ap/goods-receipts/new?po_id=' ~ order.po_id if order.status in ['APPROVED', 'PARTIALLY_RECEIVED'] else none
+                        ) }}
+                    </div>
+                    {% endfor %}
+                </div>
+            </div>
+
+            <!-- Attachments -->
+            <div class="stagger-in" style="animation-delay: 200ms;">
+                {% set upload_url = "/finance/ap/purchase-orders/" ~ order.po_id ~ "/attachments" %}
+                {% set delete_base_url = "/finance/ap/attachments" %}
+                {% include "finance/partials/_attachments.html" %}
+            </div>
+
+            <div class="stagger-in" style="animation-delay: 225ms;">
+                {% include "finance/ap/_recent_activity.html" %}
+            </div>
+        </div>
+
+        <!-- Sidebar -->
+        <div class="space-y-6">
+            <!-- Supplier Info -->
+            <div class="card stagger-in" style="animation-delay: 200ms;">
+                <div class="card-header border-b border-slate-100 dark:border-slate-700">
+                    <div class="flex items-center gap-4">
+                        <div class="card-icon bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400">
+                            {{ icon_svg("building", "h-5 w-5", stroke_width="1.5") }}
+                        </div>
+                        <div>
+                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Supplier</h2>
+                        </div>
+                    </div>
+                </div>
+                <div class="p-6">
+                    {% if supplier %}
+                    <dl class="space-y-4">
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Name</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">
+                                <a href="/finance/ap/suppliers/{{ supplier.supplier_id }}" class="text-primary-600 hover:text-primary-700 dark:text-primary-400">
+                                    {{ supplier.supplier_name }}
+                                </a>
+                            </dd>
+                        </div>
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Code</dt>
+                            <dd class="mt-1 font-mono text-sm text-slate-900 dark:text-white">{{ supplier.supplier_code }}</dd>
+                        </div>
+                        {% if supplier.email %}
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Email</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ supplier.email }}</dd>
+                        </div>
+                        {% endif %}
+                        {% if supplier.phone %}
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Phone</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ supplier.phone }}</dd>
+                        </div>
+                        {% endif %}
+                    </dl>
+                    {% else %}
+                    <p class="text-sm text-slate-500 dark:text-slate-400">Supplier information not available</p>
+                    {% endif %}
+                </div>
+            </div>
+
+            <!-- Order Info -->
+            <div class="card stagger-in" style="animation-delay: 250ms;">
+                <div class="card-header border-b border-slate-100 dark:border-slate-700">
+                    <div class="flex items-center gap-4">
+                        <div class="card-icon bg-emerald-50 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400">
+                            {{ icon_svg("information-circle", "h-5 w-5", stroke_width="1.5") }}
+                        </div>
+                        <div>
+                            <h2 class="text-lg font-semibold text-slate-900 dark:text-white font-display">Order Info</h2>
+                        </div>
+                    </div>
+                </div>
+                <div class="p-6">
+                    <dl class="space-y-4">
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Currency</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.currency_code }}</dd>
+                        </div>
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Amount Invoiced</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.amount_invoiced }}</dd>
+                        </div>
+                        {% if order.approved_at %}
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Approved At</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.approved_at | format_datetime }}</dd>
+                        </div>
+                        {% endif %}
+                        <div>
+                            <dt class="text-sm font-medium text-slate-500 dark:text-slate-400">Created At</dt>
+                            <dd class="mt-1 text-sm text-slate-900 dark:text-white">{{ order.created_at | format_datetime if order.created_at else '-' }}</dd>
+                        </div>
+                    </dl>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+</div>
+
+{% else %}
+<!-- Order Not Found -->
+<div class="py-12">
+    {{ empty_state('Purchase order not found', "The purchase order you're looking for doesn't exist or has been removed.", 'document', 'Back to Purchase Orders', '/finance/ap/purchase-orders') }}
+</div>
+{% endif %}
+{% endblock %}
+
