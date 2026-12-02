@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover
     UTC = timezone.utc
 
 from fastapi import HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -918,14 +918,40 @@ class InvoiceWebService:
         auth: WebAuthContext,
         db: Session,
         payload: APInvoiceBankExportRequest,
-    ):
+    ) -> Response:
         """Download a bank template populated from AP invoices."""
         from app.services.finance.ap.invoice_bank_export import (
             APInvoiceBankExportService,
+            InvoiceBankExportError,
         )
 
         service = APInvoiceBankExportService(db, auth.organization_id)
-        return service.export(**payload.model_dump())
+        try:
+            export_file = service.export(**payload.model_dump())
+        except InvoiceBankExportError as exc:
+            status_code = {
+                "debit_account_not_found": 404,
+                "invalid_debit_account": 422,
+                "no_selection": 400,
+                "invoice_not_found": 404,
+                "no_invoices": 404,
+                "invalid_rows": 422,
+                "generation_failed": 500,
+            }.get(exc.code, 500)
+            detail = (
+                {"message": str(exc), "errors": exc.errors} if exc.errors else str(exc)
+            )
+            raise HTTPException(status_code=status_code, detail=detail) from exc
+        return Response(
+            content=export_file.content,
+            media_type=export_file.content_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{export_file.filename}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Incomplete-Bank-Rows": str(export_file.incomplete_bank_rows),
+            },
+        )
 
     def invoice_new_form_response(
         self,

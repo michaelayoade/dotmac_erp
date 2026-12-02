@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from uuid import UUID
 
-from fastapi import HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -20,6 +20,23 @@ from app.services.finance.ap.supplier_bank_details import (
 from app.services.finance.banking.bank_upload import BankUploadService, PaymentItem
 
 _CENT = Decimal("0.01")
+
+
+@dataclass(frozen=True)
+class InvoiceBankExportFile:
+    content: bytes
+    content_type: str
+    filename: str
+    incomplete_bank_rows: int
+
+
+class InvoiceBankExportError(Exception):
+    """A bank export problem that the web layer maps to an HTTP response."""
+
+    def __init__(self, code: str, message: str, errors: list[str] | None = None):
+        super().__init__(message)
+        self.code = code
+        self.errors = errors or []
 
 
 class APInvoiceBankExportService:
@@ -58,7 +75,7 @@ class APInvoiceBankExportService:
         supplier_id: str = "",
         start_date: str = "",
         end_date: str = "",
-    ) -> Response:
+    ) -> InvoiceBankExportFile:
         """Export the selected IDs or the currently applied list filters."""
         source_account = self.db.scalars(
             select(BankAccount).where(
@@ -69,18 +86,20 @@ class APInvoiceBankExportService:
             )
         ).first()
         if source_account is None:
-            raise HTTPException(status_code=404, detail="Debit account not found")
+            raise InvoiceBankExportError(
+                "debit_account_not_found", "Debit account not found"
+            )
         if not self._valid_account_number(source_account.account_number):
-            raise HTTPException(
-                status_code=422,
-                detail="Debit account must have a 10-digit account number",
+            raise InvoiceBankExportError(
+                "invalid_debit_account",
+                "Debit account must have a 10-digit account number",
             )
 
         if ids is not None:
             unique_ids = list(dict.fromkeys(ids))
             if not unique_ids:
-                raise HTTPException(
-                    status_code=400, detail="Select at least one invoice"
+                raise InvoiceBankExportError(
+                    "no_selection", "Select at least one invoice"
                 )
             found = self.db.scalars(
                 select(SupplierInvoice).where(
@@ -90,7 +109,7 @@ class APInvoiceBankExportService:
             ).all()
             by_id = {invoice.invoice_id: invoice for invoice in found}
             if len(by_id) != len(unique_ids):
-                raise HTTPException(status_code=404, detail="Invoice not found")
+                raise InvoiceBankExportError("invoice_not_found", "Invoice not found")
             invoices = [by_id[invoice_id] for invoice_id in unique_ids]
         else:
             stmt = build_invoice_query(
@@ -105,7 +124,7 @@ class APInvoiceBankExportService:
             invoices = list(self.db.scalars(stmt).all())
 
         if not invoices:
-            raise HTTPException(status_code=404, detail="No invoices match this export")
+            raise InvoiceBankExportError("no_invoices", "No invoices match this export")
 
         supplier_ids = {invoice.supplier_id for invoice in invoices}
         suppliers = {
@@ -197,12 +216,8 @@ class APInvoiceBankExportService:
             )
 
         if errors:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "message": "Bank upload export needs corrections",
-                    "errors": errors,
-                },
+            raise InvoiceBankExportError(
+                "invalid_rows", "Bank upload export needs corrections", errors
             )
 
         result = BankUploadService(self.db).generate_upload(
@@ -216,18 +231,14 @@ class APInvoiceBankExportService:
         if len(result.errors) != blank_sort_code_rows or any(
             not error.startswith("Bank code not found for:") for error in result.errors
         ):
-            raise HTTPException(
-                status_code=500, detail="Unable to generate bank export"
+            raise InvoiceBankExportError(
+                "generation_failed", "Unable to generate bank export"
             )
-        return Response(
+        return InvoiceBankExportFile(
             content=result.content,
-            media_type=result.content_type,
-            headers={
-                "Content-Disposition": f'attachment; filename="ap_invoices_bank_upload_{date.today():%Y%m%d}.xlsx"',
-                "Cache-Control": "private, no-store",
-                "X-Content-Type-Options": "nosniff",
-                "X-Incomplete-Bank-Rows": str(incomplete_bank_rows),
-            },
+            content_type=result.content_type,
+            filename=f"ap_invoices_bank_upload_{date.today():%Y%m%d}.xlsx",
+            incomplete_bank_rows=incomplete_bank_rows,
         )
 
     @staticmethod

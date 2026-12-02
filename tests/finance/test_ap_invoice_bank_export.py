@@ -10,7 +10,6 @@ from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
-from fastapi import HTTPException
 from openpyxl import load_workbook
 
 pytest.importorskip("dotmac_files")
@@ -89,7 +88,7 @@ def test_selected_export_maps_every_invoice_without_status_gate(monkeypatch):
         bank_account_id=bank_id, ids=invoice_ids
     )
 
-    assert response.body == b"xlsx"
+    assert response.content == b"xlsx"
     items = generated.call_args.kwargs["items"]
     assert [item.reference for item in items] == ["AP-001", "AP-002"]
     assert [item.due_date for item in items] == [
@@ -195,13 +194,13 @@ def test_bank_export_rejects_zero_balance_without_status_gate(monkeypatch):
     generated = MagicMock()
     monkeypatch.setattr(export_module.BankUploadService, "generate_upload", generated)
 
-    with pytest.raises(HTTPException) as exc:
+    with pytest.raises(export_module.InvoiceBankExportError) as exc:
         export_module.APInvoiceBankExportService(db, org_id).export(
             bank_account_id=bank_id, ids=[invoice_id]
         )
 
-    assert exc.value.status_code == 422
-    assert any("balance due" in error for error in exc.value.detail["errors"])
+    assert exc.value.code == "invalid_rows"
+    assert any("balance due" in error for error in exc.value.errors)
     generated.assert_not_called()
 
 
@@ -231,7 +230,9 @@ def test_missing_supplier_bank_details_leave_blank_cells():
         bank_account_id=bank_id, ids=[invoice_id]
     )
 
-    row = list(load_workbook(BytesIO(response.body), read_only=True).active.values)[1]
+    row = list(load_workbook(BytesIO(response.content), read_only=True).active.values)[
+        1
+    ]
     assert row[0] == "AP-005"
     assert row[1] in (None, "")
     assert row[2] == 40
@@ -240,7 +241,7 @@ def test_missing_supplier_bank_details_leave_blank_cells():
     assert row[5] in (None, "")
     assert row[6] in (None, "")
     assert row[7] == "0123456789"
-    assert response.headers["X-Incomplete-Bank-Rows"] == "1"
+    assert response.incomplete_bank_rows == 1
 
 
 def test_unsupported_supplier_sort_code_exports_blank_with_warning():
@@ -278,11 +279,13 @@ def test_unsupported_supplier_sort_code_exports_blank_with_warning():
             bank_account_id=bank_id, ids=[invoice_id]
         )
 
-    row = list(load_workbook(BytesIO(response.body), read_only=True).active.values)[1]
+    row = list(load_workbook(BytesIO(response.content), read_only=True).active.values)[
+        1
+    ]
     assert row[1] == "Supplier Bank Name"
     assert row[5] == "0001234567"
     assert row[6] in (None, "")
-    assert response.headers["X-Incomplete-Bank-Rows"] == "1"
+    assert response.incomplete_bank_rows == 1
 
 
 def test_zenith_workbook_uses_each_items_due_date():
