@@ -17,7 +17,7 @@ except ImportError:  # pragma: no cover
     UTC = timezone.utc
 
 from fastapi import HTTPException, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -36,6 +36,7 @@ from app.models.finance.ap.supplier_invoice import (
 )
 from app.models.finance.ap.supplier_invoice_line import SupplierInvoiceLine
 from app.models.finance.ap.supplier_invoice_line_tax import SupplierInvoiceLineTax
+from app.schemas.finance.ap_invoice_bank_export import APInvoiceBankExportRequest
 from app.models.finance.ap.supplier_payment import SupplierPayment
 from app.models.finance.common.attachment import AttachmentCategory
 from app.models.finance.gl.account import Account
@@ -902,7 +903,55 @@ class InvoiceWebService:
                 sort_dir=sort_dir,
             )
         )
+        if auth.has_permission("ap:payment_batches:export"):
+            from app.services.finance.ap.invoice_bank_export import (
+                APInvoiceBankExportService,
+            )
+
+            context["bank_debit_accounts"] = APInvoiceBankExportService(
+                db, auth.organization_id
+            ).list_debit_accounts()
         return templates.TemplateResponse(request, "finance/ap/invoices.html", context)
+
+    @staticmethod
+    def export_invoice_bank_upload_response(
+        auth: WebAuthContext,
+        db: Session,
+        payload: APInvoiceBankExportRequest,
+    ) -> Response:
+        """Download a bank template populated from AP invoices."""
+        from app.services.finance.ap.invoice_bank_export import (
+            APInvoiceBankExportService,
+            InvoiceBankExportError,
+        )
+
+        service = APInvoiceBankExportService(db, auth.organization_id)
+        try:
+            export_file = service.export(**payload.model_dump())
+        except InvoiceBankExportError as exc:
+            status_code = {
+                "debit_account_not_found": 404,
+                "invalid_debit_account": 422,
+                "no_selection": 400,
+                "invoice_not_found": 404,
+                "no_invoices": 404,
+                "invalid_rows": 422,
+                "generation_failed": 500,
+            }.get(exc.code, 500)
+            detail = (
+                {"message": str(exc), "errors": exc.errors} if exc.errors else str(exc)
+            )
+            raise HTTPException(status_code=status_code, detail=detail) from exc
+        return Response(
+            content=export_file.content,
+            media_type=export_file.content_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{export_file.filename}"',
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+                "X-Incomplete-Bank-Rows": str(export_file.incomplete_bank_rows),
+            },
+        )
 
     def invoice_new_form_response(
         self,

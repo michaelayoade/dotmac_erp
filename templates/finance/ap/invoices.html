@@ -1,5 +1,10 @@
 {% extends "finance/base_finance.html" %}
 {% from "components/macros.html" import compact_filters, pagination, status_badge, empty_state, stats_card, bulk_select_header, bulk_select_cell, bulk_action_bar, bulk_icon_delete, bulk_icon_export, filter_select_field, list_header_actions, action_buttons, sortable_th, icon_svg %}
+{% set bank_export_available = auth is defined and auth.has_permission('ap:payment_batches:export') and (list_title is not defined or list_title != 'Supplier Credit Notes') %}
+
+{% block page_styles %}
+{% if bank_export_available %}<link rel="stylesheet" href="/static/css/ap-invoice-export.css">{% endif %}
+{% endblock %}
 
 {% block page_title %}{{ list_title | default("AP Invoices") }}{% endblock %}
 
@@ -17,6 +22,7 @@
 {% block header_actions %}
 {{ list_header_actions(
     export_url=(export_url | default("/finance/ap/invoices/export")),
+    export_button_id="ap-invoice-export-open" if bank_export_available else none,
     new_url=(new_url | default("/finance/ap/invoices/new")),
     new_label=(new_label | default("Create Invoice"))
 ) }}
@@ -79,7 +85,7 @@
 
     <div id="results-container">
     {# Invoices Table with Bulk Selection #}
-    <div x-data="bulkActions({ entityName: 'invoices' })">
+    <div x-data="bulkActions({ entityName: 'invoices', exportChoice: {{ 'true' if bank_export_available else 'false' }} })">
         <div class="card">
             <div class="space-y-3 p-4 md:hidden">
                 {% for invoice in invoices %}
@@ -227,4 +233,35 @@
     </div>
     </div>{# /results-container #}
 </div>
+{% if bank_export_available %}
+<dialog id="ap-invoice-export-dialog" class="ap-invoice-export-dialog" aria-labelledby="ap-invoice-export-title">
+    <h1 id="ap-invoice-export-title" class="text-xl font-semibold">Export invoices</h1>
+    <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">Choose the existing full export or a bank upload file with one row per invoice.</p>
+    <div id="ap-invoice-export-errors" class="ap-invoice-export-errors" role="alert" tabindex="-1" hidden></div>
+    <div class="ap-invoice-export-option">
+        <button type="button" id="ap-invoice-full-export" class="btn btn-secondary" autofocus>Full export</button>
+        <p class="text-sm text-slate-500 dark:text-slate-400">Invoice details and line items.</p>
+    </div>
+    <form id="ap-invoice-bank-export-form" action="/finance/ap/invoices/bank-upload-export" method="post" class="ap-invoice-export-option">
+        {{ request.state.csrf_form | safe }}
+        <label for="ap-invoice-debit-account" class="form-label">Zenith debit account</label>
+        <select id="ap-invoice-debit-account" name="bank_account_id" class="form-select" required>
+            <option value="">Select an active Zenith account</option>
+            {% for account in bank_debit_accounts %}
+            <option value="{{ account.id }}">{{ account.label }}</option>
+            {% endfor %}
+        </select>
+        {% if not bank_debit_accounts %}<p class="text-sm text-amber-700 dark:text-amber-300">Add an active Zenith bank account to enable this export.</p>{% endif %}
+        <p class="text-sm text-slate-500 dark:text-slate-400">Uses each invoice's number, due date and current balance due, plus the supplier's bank details.</p>
+        <button type="submit" id="ap-invoice-bank-export-submit" class="btn btn-primary" {% if not bank_debit_accounts %}disabled{% endif %}>Data upload export</button>
+    </form>
+    <form method="dialog" class="ap-invoice-export-cancel">
+        <button type="submit" value="cancel" class="btn btn-ghost">Cancel</button>
+    </form>
+</dialog>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{% if bank_export_available %}<script defer src="/static/js/ap-invoice-export.js"></script>{% endif %}
 {% endblock %}
