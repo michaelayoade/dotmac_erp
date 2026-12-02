@@ -1,1 +1,891 @@
-{% extends "finance/base_finance.html" %}\n{% from "components/macros.html" import empty_state, status_badge, icon_svg %}\n{% from "components/_file_upload.html" import file_upload_zone %}\n\n{% block page_title %}AP Invoice{% endblock %}\n\n{% block breadcrumbs %}\n<nav class="text-sm text-slate-500 dark:text-slate-400" aria-label="Breadcrumb">\n    <ol class="flex items-center gap-2">\n        <li><a href="/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Dashboard</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Finance</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Accounts Payable</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap/invoices" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">AP Invoices</a></li>\n        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <span class="font-medium text-slate-900 dark:text-white" aria-current="page">{{ invoice.invoice_number if invoice else "Invoice" }}</span></li>\n    </ol>\n</nav>\n{% endblock %}\n\n{% block header_actions %}\n{% if invoice %}\n<div class="flex flex-wrap items-center gap-2">\n    <a href="/finance/remita/generate?source_type=ap_invoice&source_id={{ invoice.invoice_id }}&amount={{ invoice.balance_raw }}&description={{ ('Remita payment for ' ~ invoice.invoice_number) | urlencode }}"\n       class="btn btn-secondary">\n        {{ icon_svg("plus", "h-4 w-4") }}\n        Generate RRR\n    </a>\n    {# Print button - always available #}\n    <button type="button" onclick="window.print()" class="btn btn-secondary" aria-label="Print invoice" title="Print invoice">\n        {{ icon_svg("printer", "h-4 w-4") }}\n    </button>\n\n    {# DRAFT status actions #}\n    {% if invoice.status == 'DRAFT' %}\n    <a href="/finance/ap/invoices/{{ invoice.invoice_id }}/edit" class="btn btn-secondary" aria-label="Edit invoice" title="Edit invoice">\n        {{ icon_svg("edit", "h-4 w-4") }}\n    </a>\n    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/submit" class="inline">\n        {{ request.state.csrf_form | safe }}\n        <button type="submit" class="btn btn-primary">\n            <span class="btn-spinner"></span>\n            {{ icon_svg("check-circle", "h-4 w-4 btn-hide-on-load") }}\n            <span class="btn-hide-on-load">Submit for Approval</span>\n        </button>\n    </form>\n    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/delete"\n          onsubmit="return confirm('Are you sure you want to delete this invoice? This action cannot be undone.');">\n        {{ request.state.csrf_form | safe }}\n        <button type="submit" class="btn btn-danger-outline" aria-label="Delete invoice" title="Delete invoice">\n            <span class="btn-spinner"></span>\n            {{ icon_svg("trash", "h-4 w-4 btn-hide-on-load") }}\n        </button>\n    </form>\n    {% endif %}\n\n    {# SUBMITTED status actions #}\n    {% if invoice.status == 'SUBMITTED' %}\n    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/approve" class="inline">\n        {{ request.state.csrf_form | safe }}\n        <button type="submit" class="btn btn-success">\n            <span class="btn-spinner"></span>\n            {{ icon_svg("check", "h-4 w-4 btn-hide-on-load") }}\n            <span class="btn-hide-on-load">Approve</span>\n        </button>\n    </form>\n    <a href="/finance/ap/invoices/{{ invoice.invoice_id }}/reject" class="btn btn-secondary">\n        {{ icon_svg("x-mark", "h-4 w-4") }}\n        <span>Reject</span>\n    </a>\n    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/void"\n          onsubmit="return confirm('Are you sure you want to void this invoice?');">\n        {{ request.state.csrf_form | safe }}\n        <button type="submit" class="btn btn-danger-outline">\n            <span class="btn-spinner"></span>\n            <span class="btn-hide-on-load">Void</span>\n        </button>\n    </form>\n    {% endif %}\n\n    {# APPROVED status actions #}\n    {% if invoice.status == 'APPROVED' %}\n    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/post" class="inline">\n        {{ request.state.csrf_form | safe }}\n        <button type="submit" class="btn btn-success">\n            <span class="btn-spinner"></span>\n            {{ icon_svg("document", "h-4 w-4 btn-hide-on-load") }}\n            <span class="btn-hide-on-load">Post to Ledger</span>\n        </button>\n    </form>\n    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/void"\n          onsubmit="return confirm('Are you sure you want to void this invoice?');">\n        {{ request.state.csrf_form | safe }}\n        <button type="submit" class="btn btn-danger-outline">\n            <span class="btn-spinner"></span>\n            <span class="btn-hide-on-load">Void</span>\n        </button>\n    </form>\n    {% endif %}\n\n    {# Keep payment CTA aligned with the AP payment form eligibility. #}\n    {% if invoice.can_record_payment %}\n    <a href="/finance/ap/payments/new?invoice_id={{ invoice.invoice_id }}" class="btn btn-success">\n        {{ icon_svg("currency", "h-4 w-4") }}\n        Record Payment\n    </a>\n    {% endif %}\n\n    {# Always show New Invoice button #}\n    <a href="/finance/ap/invoices/new" class="btn btn-primary">\n        {{ icon_svg("plus", "h-4 w-4") }}\n        New Invoice\n    </a>\n\n    <div x-data="{ open: false }" class="relative">\n        <button @click="open = !open" @click.away="open = false"\n                class="btn btn-secondary" :aria-expanded="open">\n            {{ icon_svg("chevron-down", "h-4 w-4") }}\n        </button>\n        <div x-show="open" x-cloak x-transition\n             class="absolute right-0 top-full mt-2 w-56 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-lg z-50 py-1">\n            <a href="/finance/ap/invoices/new?duplicate_from={{ invoice.invoice_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">\n                {{ icon_svg("document", "h-4 w-4 text-slate-400") }}\n                Duplicate Invoice\n            </a>\n            <a href="/automation/recurring/new?source_type=bill&source_id={{ invoice.invoice_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">\n                {{ icon_svg("clock", "h-4 w-4 text-slate-400") }}\n                Make Recurring\n            </a>\n        </div>\n    </div>\n</div>\n{% endif %}\n{% endblock %}\n\n{% block content %}\n{% if error %}\n<div class="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">\n    <div class="flex items-center gap-3">\n        {{ icon_svg("exclamation-circle", "h-5 w-5 text-red-500") }}\n        <p class="text-sm font-medium text-red-700 dark:text-red-400">{{ error }}</p>\n    </div>\n</div>\n{% endif %}\n\n{% if invoice %}\n{% set print_document = invoice %}\n{% set print_document_type = 'supplier_invoice' %}\n{% set print_party = supplier %}\n{% set print_lines = lines %}\n{% set print_logo_url = (org_branding.report_logo_url if org_branding is defined and org_branding and org_branding.report_logo_url else (brand.logo_url if brand is defined and brand and brand.logo_url else '')) %}\n{% set print_org_name = organization.legal_name if organization is defined and organization and organization.legal_name else 'Dotmac Technologies Ltd' %}\n{% set print_org_address = organization.address if organization is defined and organization and organization.address else '' %}\n{% set print_org_phone = organization.phone if organization is defined and organization and organization.phone else '' %}\n{% include "finance/partials/_document_print_sheet.html" %}\n<div class="invoice-screen-view">\n{# Define workflow steps for AP Invoice #}\n{% set workflow_steps = [\n    {'key': 'DRAFT', 'label': 'Draft', 'icon': 'edit'},\n    {'key': 'SUBMITTED', 'label': 'Submitted', 'icon': 'send'},\n    {'key': 'APPROVED', 'label': 'Approved', 'icon': 'check'},\n    {'key': 'POSTED', 'label': 'Posted', 'icon': 'book'},\n    {'key': 'PAID', 'label': 'Paid', 'icon': 'currency'}\n] %}\n\n{% set status_order = {'DRAFT': 0, 'SUBMITTED': 1, 'APPROVED': 2, 'POSTED': 3, 'PARTIALLY_PAID': 3, 'OVERDUE': 3, 'PAID': 4, 'REJECTED': -1, 'VOID': -1, 'VOIDED': -1, 'CANCELLED': -1} %}\n{% set current_status_index = status_order.get(invoice.status, 0) %}\n\n{# Workflow Stepper - Hidden on print #}\n<div class="workflow-stepper print:hidden">\n    {% for step in workflow_steps %}\n    {% set step_index = loop.index0 %}\n    {% set is_complete = current_status_index > step_index or (loop.last and current_status_index == step_index) %}\n    {% set is_current = current_status_index == step_index %}\n    {% set is_voided = invoice.status in ['REJECTED', 'VOID', 'VOIDED', 'CANCELLED'] %}\n    <div class="workflow-step {% if is_complete %}workflow-step-complete{% elif is_current and not is_voided %}workflow-step-current{% endif %}">\n        <div class="workflow-step-number">\n            {% if is_complete %}\n            {{ icon_svg("check", "h-4 w-4") }}\n            {% else %}\n            {{ loop.index }}\n            {% endif %}\n        </div>\n        <span class="workflow-step-label">{{ step.label }}</span>\n        {% if not loop.last %}\n        <div class="workflow-step-connector"></div>\n        {% endif %}\n    </div>\n    {% endfor %}\n</div>\n\n{# Terminal Alert #}\n{% if invoice.status in ['REJECTED', 'VOID', 'VOIDED', 'CANCELLED'] %}\n<div class="mb-6 rounded-xl border-2 border-red-300 bg-red-50 p-4 dark:border-red-700 dark:bg-red-900/20 print:border print:border-red-400">\n    <div class="flex items-center gap-3">\n        {{ icon_svg("ban", "h-6 w-6 text-red-500") }}\n        <div>\n            <p class="font-semibold text-red-700 dark:text-red-400">Invoice {{ invoice.status | replace('_', ' ') | title }}</p>\n            <p class="text-sm text-red-600 dark:text-red-500">This invoice has been {{ invoice.status|lower }} and cannot be modified.</p>\n        </div>\n    </div>\n</div>\n{% endif %}\n\n<div class="space-y-6">\n    {# Main Invoice Document Card #}\n    <div class="document-card">\n                {% set doc_title = "Supplier Invoice" %}\n        {% set doc_number = invoice.invoice_number %}\n        {% set doc_status = invoice.status | replace('_', ' ') | title %}\n        {% include "partials/_document_header.html" %}\n        <div class="document-header">\n            <div class="flex flex-wrap items-start justify-between gap-4">\n                <div>\n                    {% if invoice.supplier_invoice_number %}\n                    <div class="text-sm text-slate-500 dark:text-slate-400">\n                        Supplier Ref: <span class="font-medium">{{ invoice.supplier_invoice_number }}</span>\n                    </div>\n                    {% endif %}\n                </div>\n                <div class="flex flex-col items-end gap-2">\n                    {# Status Badge #}\n                    {% if invoice.is_overdue %}\n                    {{ status_badge('OVERDUE', 'sm') }}\n                    {% else %}\n                    {{ status_badge(invoice.status | default('draft'), 'sm') }}\n                    {% endif %}\n                </div>\n            </div>\n\n            {# Invoice Dates Row #}\n            <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4 sm:grid-cols-4">\n                <div>\n                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Created</div>\n                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.created_at | default("-") }}</div>\n                </div>\n                <div>\n                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Invoice Date</div>\n                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.invoice_date }}</div>\n                </div>\n                <div>\n                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Received Date</div>\n                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.received_date | default("-") }}</div>\n                </div>\n                <div>\n                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Due Date</div>\n                    <div class="mt-1 font-medium {% if invoice.is_overdue %}text-rose-600 dark:text-rose-400{% else %}text-slate-900 dark:text-white{% endif %}">\n                        {{ invoice.due_date }}\n                        {% if invoice.is_overdue %}\n                        <span class="ml-1 text-xs">(Overdue)</span>\n                        {% endif %}\n                    </div>\n                </div>\n                <div>\n                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Currency</div>\n                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.currency | default("NGN") }}</div>\n                </div>\n            </div>\n\n            {% if invoice.purpose %}\n            <div class="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">\n                <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Purpose</div>\n                <div class="mt-2 text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">{{ invoice.purpose }}</div>\n            </div>\n            {% endif %}\n        </div>\n\n        <div class="document-body">\n            {# Supplier Section #}\n            <div class="document-section">\n                <div class="document-section-title">Supplier</div>\n                <div class="document-row">\n                    <span class="document-row-label">Supplier Name</span>\n                    <span class="document-row-value font-semibold">{{ supplier.supplier_name | default(invoice.supplier_name) }}</span>\n                </div>\n                {% if supplier.supplier_code %}\n                <div class="document-row">\n                    <span class="document-row-label">Supplier Code</span>\n                    <span class="document-row-value">{{ supplier.supplier_code }}</span>\n                </div>\n                {% endif %}\n                {% set tin = supplier.tax_id if supplier.tax_id else invoice.supplier_tin %}\n                {% if tin %}\n                <div class="document-row">\n                    <span class="document-row-label">TIN</span>\n                    <span class="document-row-value font-mono">{{ tin }}</span>\n                </div>\n                {% endif %}\n                {% if supplier.email %}\n                <div class="document-row">\n                    <span class="document-row-label">Email</span>\n                    <span class="document-row-value">{{ supplier.email }}</span>\n                </div>\n                {% endif %}\n                {% if supplier.phone %}\n                <div class="document-row">\n                    <span class="document-row-label">Phone</span>\n                    <span class="document-row-value">{{ supplier.phone }}</span>\n                </div>\n                {% endif %}\n                {% if supplier.address or invoice.supplier_address %}\n                <div class="document-row">\n                    <span class="document-row-label">Address</span>\n                    <span class="document-row-value">{{ supplier.address | default(invoice.supplier_address) }}</span>\n                </div>\n                {% endif %}\n            </div>\n\n            {% if org_tin %}\n            <div class="document-section">\n                <div class="document-section-title">Tax Information</div>\n                <div class="document-row">\n                    <span class="document-row-label">Our TIN</span>\n                    <span class="document-row-value font-mono">{{ org_tin }}</span>\n                </div>\n            </div>\n            {% endif %}\n\n            {# Invoice Lines Section #}\n            <div class="document-section">\n                <div class="document-section-title">Invoice Lines</div>\n                <div class="table-container -mx-4 sm:mx-0">\n                    <table class="table min-w-[500px]">\n                        <thead>\n                            <tr>\n                                <th scope="col">Description</th>\n                                <th scope="col" class="text-right">Qty</th>\n                                <th scope="col" class="text-right">Unit Price</th>\n                                <th scope="col" class="text-right">VAT/Tax</th>\n                                <th scope="col" class="text-right">Amount</th>\n                            </tr>\n                        </thead>\n                        <tbody>\n                            {% for line in lines %}\n                            <tr>\n                                <td class="text-sm text-slate-900 dark:text-white">\n                                    <div class="font-medium">{{ line.description }}</div>\n                                    {% if line.account_code %}\n                                    <div class="text-xs text-slate-500">GL: {{ line.account_code }}</div>\n                                    {% endif %}\n                                    {% if line.receipt_approval %}\n                                    <div class="mt-1 text-xs">\n                                        <a href="{{ line.receipt_approval.url }}" class="text-teal-600 hover:text-teal-700 dark:text-teal-400">\n                                            Store receipt: {{ line.receipt_approval.status | replace('_', ' ') | title }}\n                                        </a>\n                                    </div>\n                                    {% elif line.auto_receipt_transaction_id %}\n                                    <div class="mt-1 text-xs text-emerald-600 dark:text-emerald-400">Inventory receipt posted</div>\n                                    {% endif %}\n                                </td>\n                                <td class="table-cell-amount text-slate-600 dark:text-slate-300">{{ line.quantity }}</td>\n                                <td class="table-cell-amount text-slate-600 dark:text-slate-300">{{ line.unit_price }}</td>\n                                <td class="table-cell-amount text-slate-600 dark:text-slate-300">\n                                    {% if line.vat_amount_raw and line.vat_amount_raw > 0 %}\n                                    <div>{{ line.vat_amount }}</div>\n                                    {% if line.vat_label %}\n                                    <div class="text-xs text-emerald-600 dark:text-emerald-400">{{ line.vat_label }}</div>\n                                    {% endif %}\n                                    {% elif line.tax_amount_raw and line.tax_amount_raw > 0 %}\n                                    <div>{{ line.tax_amount }}</div>\n                                    {% if line.tax_code or line.tax_name %}\n                                    <div class="text-xs text-slate-500">{{ line.tax_code or line.tax_name }}</div>\n                                    {% endif %}\n                                    {% else %}\n                                    <span class="text-xs text-slate-400 dark:text-slate-500">No Tax</span>\n                                    {% endif %}\n                                </td>\n                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ line.display_line_amount or line.line_amount }}</td>\n                            </tr>\n                            {% else %}\n                            <tr>\n                                <td colspan="5" class="py-12">\n                                    {{ empty_state('No invoice lines', 'This invoice has no line items yet.', 'document') }}\n                                </td>\n                            </tr>\n                            {% endfor %}\n                        </tbody>\n                    </table>\n                </div>\n            </div>\n\n            {# Totals Section #}\n            <div class="document-section border-t-2 border-slate-200 pt-4 dark:border-slate-700">\n                <div class="ml-auto max-w-xs space-y-2">\n                    <div class="document-row">\n                        <span class="document-row-label">Subtotal</span>\n                        <span class="document-row-value font-mono">{{ invoice.display_subtotal | default(invoice.subtotal) | default("0.00") }}</span>\n                    </div>\n                    {% if invoice.discount_amount and invoice.discount_amount != 0 %}\n                    <div class="document-row">\n                        <span class="document-row-label">Discount</span>\n                        <span class="document-row-value font-mono text-rose-600 dark:text-rose-400">-{{ invoice.discount_amount }}</span>\n                    </div>\n                    {% endif %}\n                    <div class="document-row">\n                        <span class="document-row-label">Tax (VAT)</span>\n                        <span class="document-row-value font-mono">{{ invoice.display_tax_added | default(invoice.display_tax_amount) | default(invoice.tax_amount) | default("0.00") }}</span>\n                    </div>\n                    {% if invoice.withholding_tax and invoice.withholding_tax != 0 %}\n                    <div class="document-row">\n                        <span class="document-row-label">Withholding Tax</span>\n                        <span class="document-row-value font-mono text-amber-600 dark:text-amber-400">-{{ invoice.withholding_tax }}</span>\n                    </div>\n                    {% endif %}\n                    <div class="document-total-row">\n                        <span class="document-total-label">Total Amount</span>\n                        <span class="document-total-value font-mono">{{ invoice.total_amount | default("0.00") }}</span>\n                    </div>\n                    {% if invoice.withholding_tax_raw and invoice.withholding_tax_raw > 0 %}\n                    <div class="document-row border-t border-slate-200 pt-2 dark:border-slate-700">\n                        <span class="document-row-label font-semibold text-slate-700 dark:text-slate-300">Amount Payable</span>\n                        <span class="document-row-value font-mono font-semibold text-teal-700 dark:text-teal-400">{{ invoice.amount_payable }}</span>\n                    </div>\n                    {% endif %}\n                    {% if invoice.amount_paid_raw and invoice.amount_paid_raw > 0 %}\n                    <div class="document-row">\n                        <span class="document-row-label text-emerald-600 dark:text-emerald-400">Amount Paid</span>\n                        <span class="document-row-value font-mono text-emerald-600 dark:text-emerald-400">{{ invoice.amount_paid }}</span>\n                    </div>\n                    {% endif %}\n                </div>\n            </div>\n        </div>\n\n        {# Document Footer - Balance Due #}\n        <div class="document-footer">\n            <div class="flex items-center justify-between">\n                <span class="document-total-label">Balance Due</span>\n                <span class="document-total-value document-total-value-large font-mono {% if invoice.is_overdue %}text-rose-600 dark:text-rose-400{% endif %}">\n                    {{ invoice.balance | default(invoice.total_amount) | default("0.00") }}\n                </span>\n            </div>\n            {% if invoice.status == 'PAID' %}\n            <div class="mt-2 text-center text-sm text-emerald-600 dark:text-emerald-400">\n                {{ icon_svg("check-circle", "mr-1 inline h-4 w-4") }}\n                Paid in Full\n            </div>\n            {% endif %}\n        </div>\n    </div>\n\n    {# Notes Section #}\n    {% if invoice.notes or invoice.internal_notes %}\n    <div class="grid gap-6 lg:grid-cols-2 print:grid-cols-1">\n        {% if invoice.notes %}\n        <div class="card">\n            <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">\n                {{ icon_svg("chat", "h-4 w-4") }}\n                Notes\n            </h3>\n            <p class="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{{ invoice.notes }}</p>\n        </div>\n        {% endif %}\n        {% if invoice.internal_notes %}\n        <div class="card print:hidden">\n            <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">\n                {{ icon_svg("lock-closed", "h-4 w-4") }}\n                Internal Notes\n            </h3>\n            <p class="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{{ invoice.internal_notes }}</p>\n        </div>\n        {% endif %}\n    </div>\n    {% endif %}\n\n    {# Payment History - Only show if there are payments #}\n    {% if payments and payments|length > 0 %}\n    <div class="card print:break-inside-avoid">\n        <h3 class="mb-4 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">\n            {{ icon_svg("cash", "h-4 w-4") }}\n            Payment History\n        </h3>\n        <div class="table-container">\n            <table class="table">\n                <thead>\n                    <tr>\n                        <th scope="col">Date</th>\n                        <th scope="col">Reference</th>\n                        <th scope="col">Method</th>\n                        <th scope="col" class="text-right">Amount</th>\n                    </tr>\n                </thead>\n                <tbody>\n                    {% for payment in payments %}\n                    <tr>\n                        <td class="text-slate-600 dark:text-slate-300">{{ payment.payment_date }}</td>\n                        <td>\n                            <a href="/finance/ap/payments/{{ payment.payment_id }}" class="text-primary-600 hover:text-primary-700 dark:text-primary-400">\n                                {{ payment.payment_number }}\n                            </a>\n                        </td>\n                        <td class="text-slate-600 dark:text-slate-300">{{ payment.payment_method | default("-") }}</td>\n                        <td class="table-cell-amount text-emerald-600 dark:text-emerald-400">{{ payment.amount }}</td>\n                    </tr>\n                    {% else %}\n                    <tr>\n                        <td colspan="99" class="p-0">\n                            {{ empty_state("No payments found", "There are no payments to display.") }}\n                        </td>\n                    </tr>\n                    {% endfor %}\n                </tbody>\n            </table>\n        </div>\n    </div>\n    {% endif %}\n\n    {# Comments Section #}\n    <div id="comments" class="card print:hidden">\n        <div class="flex items-center justify-between mb-4">\n            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">\n                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">\n                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h7m-2 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"/>\n                </svg>\n                Comments\n            </h3>\n        </div>\n\n        <form action="/finance/ap/invoices/{{ invoice.invoice_id }}/comments" method="POST" class="mb-4 space-y-3">\n            {{ request.state.csrf_form | safe }}\n            <div>\n                <label for="comment" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Add Comment</label>\n                <div class="relative">\n                    <textarea aria-label="Add internal comment. Type @ to mention a teammate..." id="comment"\n                              name="comment"\n                              rows="3"\n                              required\n                              placeholder="Add internal comment. Type @ to mention a teammate..."\n                              class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-700 dark:text-white"></textarea>\n                    <div id="comment_mentions"\n                         class="absolute left-0 right-0 z-20 mt-1 hidden overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800"></div>\n                </div>\n                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Tag teammates directly in this field, for example <code>@Glory Olubo kindly review</code>.</p>\n            </div>\n            <div class="flex justify-end">\n                <button type="submit" class="btn btn-primary btn-sm">\n                    <span class="btn-spinner"></span>\n                    <span class="btn-hide-on-load">Add Comment</span>\n                </button>\n            </div>\n        </form>\n\n        {% if invoice.comments %}\n        <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300 whitespace-pre-wrap">{{ invoice.comments }}</div>\n        {% else %}\n        <div class="py-6 text-center">\n            {{ empty_state('No comments yet', 'Add a comment to capture context on this invoice.', 'document') }}\n        </div>\n        {% endif %}\n    </div>\n\n    {# Attachments Section #}\n    <div class="card print:hidden" x-data="{ showUpload: false }">\n        <div class="flex items-center justify-between mb-4">\n            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">\n                {{ icon_svg("paperclip", "h-4 w-4") }}\n                Attachments\n                <span class="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-400">\n                    {{ attachments | length if attachments else 0 }}\n                </span>\n            </h3>\n            <button type="button" @click="showUpload = !showUpload" class="btn btn-secondary btn-sm">\n                {{ icon_svg("plus", "h-4 w-4") }}\n                Upload\n            </button>\n        </div>\n\n        {# Upload Form - Collapsible #}\n        <div x-show="showUpload" x-collapse class="mb-4">\n            <form action="/finance/ap/invoices/{{ invoice.invoice_id }}/attachments" method="POST" enctype="multipart/form-data"\n                  class="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">\n                {{ request.state.csrf_form | safe }}\n                <div class="grid gap-4 sm:grid-cols-2">\n                    <div>\n                        {{ file_upload_zone(\n                            name="file",\n                            label="File",\n                            accept=".pdf,.jpg,.jpeg,.png,.gif,.doc,.docx,.xls,.xlsx,.txt,.csv",\n                            max_size_mb=10,\n                            hint="PDF, images, Office documents up to 10MB"\n                        ) }}\n                    </div>\n                    <div>\n                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Description (optional)</label>\n                        <input aria-label="e.g., Original invoice scan" type="text" name="description" placeholder="e.g., Original invoice scan"\n                               class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-700 dark:text-white">\n                    </div>\n                </div>\n                <div class="mt-4 flex justify-end gap-2">\n                    <button type="button" @click="showUpload = false" class="btn btn-secondary btn-sm">Cancel</button>\n                    <button type="submit" class="btn btn-primary btn-sm">\n                        <span class="btn-spinner"></span>\n                        <span class="btn-hide-on-load">Upload File</span>\n                    </button>\n                </div>\n            </form>\n        </div>\n\n        {# Attachments List #}\n        {% if attachments %}\n        <div class="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">\n            {% for att in attachments %}\n            <div class="flex items-center justify-between p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50">\n                <div class="flex items-center gap-3">\n                    <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-700">\n                        {% if 'pdf' in (att.content_type | default('', true)) %}\n                        {{ icon_svg("document-text", "h-5 w-5 text-red-500") }}\n                        {% elif 'image' in (att.content_type | default('', true)) %}\n                        {{ icon_svg("photograph", "h-5 w-5 text-green-500") }}\n                        {% else %}\n                        {{ icon_svg("document", "h-5 w-5 text-slate-400") }}\n                        {% endif %}\n                    </div>\n                    <div>\n                        <p class="text-sm font-medium text-slate-900 dark:text-white">{{ att.file_name }}</p>\n                        <p class="text-xs text-slate-500 dark:text-slate-400">\n                            {{ att.file_size_display | default("-") }}\n                            {% if att.uploaded_at %}&middot; {{ att.uploaded_at | format_datetime }}{% endif %}\n                        </p>\n                    </div>\n                </div>\n                <div class="flex items-center gap-1">\n                    <a href="{{ att.download_url }}"\n                       class="rounded p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-300"\n                       title="Download" aria-label="Download">\n                        {{ icon_svg("download", "h-4 w-4") }}\n                    </a>\n                    <form action="/finance/ap/attachments/{{ att.attachment_id }}/delete" method="POST" class="inline"\n                          onsubmit="return confirm('Delete this attachment?');">\n                        {{ request.state.csrf_form | safe }}\n                        <button type="submit"\n                                class="rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-900/30 dark:hover:text-red-400"\n                                title="Delete" aria-label="Delete">\n                            {{ icon_svg("trash", "h-4 w-4") }}\n                        </button>\n                    </form>\n                </div>\n            </div>\n            {% endfor %}\n        </div>\n        {% else %}\n        <div class="py-8 text-center">\n            {{ empty_state('No attachments yet', 'Upload your first file to keep supporting documents together.', 'document') }}\n            <button type="button" @click="showUpload = true" class="btn btn-secondary btn-sm mt-4">\n                Upload your first file\n            </button>\n        </div>\n        {% endif %}\n    </div>\n\n    {% include "finance/ap/_recent_activity.html" %}\n\n    {# Audit Trail - Collapsible #}\n    {% if invoice.created_at or invoice.updated_at or invoice.posted_at %}\n    <div class="card print:hidden" x-data="{ expanded: false }">\n        <button type="button"\n                @click="expanded = !expanded"\n                class="flex w-full items-center justify-between text-left">\n            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">\n                {{ icon_svg("clock", "h-4 w-4") }}\n                Audit Trail\n            </h3>\n            <svg class="h-5 w-5 text-slate-400 transition-transform" :class="{ 'rotate-180': expanded }" fill="none" stroke="currentColor" viewBox="0 0 24 24">\n                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>\n            </svg>\n        </button>\n        <div x-show="expanded" x-collapse class="mt-4 space-y-2 text-sm">\n            {% if invoice.created_at %}\n            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">\n                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">\n                    {{ icon_svg("plus", "h-3 w-3") }}\n                </span>\n                <span>Created {{ invoice.created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>\n            </div>\n            {% endif %}\n            {% if invoice.submitted_at %}\n            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">\n                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/30">\n                    {{ icon_svg("paper-airplane", "h-3 w-3 text-blue-600 dark:text-blue-400") }}\n                </span>\n                <span>Submitted {{ invoice.submitted_at }}{% if invoice.submitted_by %} by {{ invoice.submitted_by }}{% endif %}</span>\n            </div>\n            {% endif %}\n            {% if invoice.approved_at %}\n            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">\n                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30">\n                    {{ icon_svg("check", "h-3 w-3 text-emerald-600 dark:text-emerald-400") }}\n                </span>\n                <span>Approved {{ invoice.approved_at }}{% if invoice.approved_by %} by {{ invoice.approved_by }}{% endif %}</span>\n            </div>\n            {% endif %}\n            {% if invoice.posted_at %}\n            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">\n                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-purple-100 dark:bg-purple-900/30">\n                    {{ icon_svg("document", "h-3 w-3 text-purple-600 dark:text-purple-400") }}\n                </span>\n                <span>Posted {{ invoice.posted_at }}{% if invoice.posted_by %} by {{ invoice.posted_by }}{% endif %}</span>\n            </div>\n            {% endif %}\n            {% if invoice.updated_at and invoice.updated_at != invoice.created_at %}\n            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">\n                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">\n                    {{ icon_svg("edit", "h-3 w-3") }}\n                </span>\n                <span>Last updated {{ invoice.updated_at }}</span>\n            </div>\n            {% endif %}\n        </div>\n    </div>\n    {% endif %}\n</div>\n\n{# Print Styles #}\n<style>\n@media print {\n    /* Hide non-essential elements */\n    .print\:hidden {\n        display: none !important;\n    }\n\n    /* Ensure page breaks work well */\n    .print\:break-inside-avoid {\n        break-inside: avoid;\n    }\n\n    /* Ensure document card prints cleanly */\n    .document-card {\n        box-shadow: none !important;\n        border: 1px solid #e2e8f0 !important;\n    }\n\n    /* Ensure monospace fonts for amounts */\n    .font-mono {\n        font-family: 'JetBrains Mono', ui-monospace, monospace !important;\n    }\n}\n</style>\n\n<script>\ndocument.addEventListener('DOMContentLoaded', function () {\n    const commentInput = document.getElementById('comment');\n    const mentionsMenu = document.getElementById('comment_mentions');\n    if (!commentInput || !mentionsMenu) return;\n\n    let activeItems = [];\n    let activeIndex = -1;\n    let activeStart = -1;\n    let activeCaret = -1;\n\n    const hideMenu = function () {\n        mentionsMenu.classList.add('hidden');\n        mentionsMenu.innerHTML = '';\n        activeItems = [];\n        activeIndex = -1;\n        activeStart = -1;\n        activeCaret = -1;\n    };\n\n    const escapeHtml = function (value) {\n        return String(value || '')\n            .replaceAll('&', '&amp;')\n            .replaceAll('<', '&lt;')\n            .replaceAll('>', '&gt;')\n            .replaceAll('"', '&quot;')\n            .replaceAll("'", '&#39;');\n    };\n\n    const mentionContext = function () {\n        const caret = commentInput.selectionStart || 0;\n        const before = commentInput.value.slice(0, caret);\n        const atPos = before.lastIndexOf('@');\n        if (atPos < 0) return null;\n\n        const previousChar = atPos === 0 ? ' ' : before[atPos - 1];\n        if (!/\s|[([{]/.test(previousChar)) return null;\n\n        const query = before.slice(atPos + 1);\n        if (!query || /\s/.test(query) || query.length < 1) return null;\n        return { query, start: atPos, caret };\n    };\n\n    const renderMenu = function () {\n        if (!activeItems.length) {\n            hideMenu();\n            return;\n        }\n\n        mentionsMenu.innerHTML = activeItems.map(function (item, idx) {\n            const activeClass = idx === activeIndex ? 'bg-slate-100 dark:bg-slate-700' : '';\n            return `\n                <button type="button" data-index="${idx}" class="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700 ${activeClass}">\n                    <span class="font-medium">${escapeHtml(item.name)}</span>\n                    <span class="ml-3 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(item.email)}</span>\n                </button>\n            `;\n        }).join('');\n\n        mentionsMenu.classList.remove('hidden');\n    };\n\n    const applyMention = function (item) {\n        if (!item || activeStart < 0 || activeCaret < 0) return;\n        const before = commentInput.value.slice(0, activeStart);\n        const after = commentInput.value.slice(activeCaret);\n        const mentionText = `@${item.name} `;\n        commentInput.value = `${before}${mentionText}${after}`;\n        const nextPos = before.length + mentionText.length;\n        commentInput.setSelectionRange(nextPos, nextPos);\n        commentInput.focus();\n        hideMenu();\n    };\n\n    const fetchMentions = async function () {\n        const ctx = mentionContext();\n        if (!ctx) {\n            hideMenu();\n            return;\n        }\n        activeStart = ctx.start;\n        activeCaret = ctx.caret;\n        const url = `/finance/ap/people/search?q=${encodeURIComponent(ctx.query)}&limit=25`;\n        try {\n            const response = await fetch(url, {\n                headers: { 'X-Requested-With': 'fetch' },\n                credentials: 'same-origin'\n            });\n            if (!response.ok) {\n                hideMenu();\n                return;\n            }\n            const payload = await response.json();\n            activeItems = Array.isArray(payload.items) ? payload.items : [];\n            activeIndex = activeItems.length ? 0 : -1;\n            renderMenu();\n        } catch (_) {\n            hideMenu();\n        }\n    };\n\n    commentInput.addEventListener('input', function () {\n        void fetchMentions();\n    });\n\n    commentInput.addEventListener('keydown', function (event) {\n        if (mentionsMenu.classList.contains('hidden')) return;\n        if (!activeItems.length) return;\n\n        if (event.key === 'ArrowDown') {\n            event.preventDefault();\n            activeIndex = (activeIndex + 1) % activeItems.length;\n            renderMenu();\n            return;\n        }\n        if (event.key === 'ArrowUp') {\n            event.preventDefault();\n            activeIndex = (activeIndex - 1 + activeItems.length) % activeItems.length;\n            renderMenu();\n            return;\n        }\n        if (event.key === 'Enter' && activeIndex >= 0) {\n            event.preventDefault();\n            applyMention(activeItems[activeIndex]);\n            return;\n        }\n        if (event.key === 'Escape') {\n            hideMenu();\n        }\n    });\n\n    mentionsMenu.addEventListener('mousedown', function (event) {\n        const button = event.target.closest('button[data-index]');\n        if (!button) return;\n        event.preventDefault();\n        const idx = Number(button.getAttribute('data-index'));\n        if (Number.isNaN(idx)) return;\n        applyMention(activeItems[idx]);\n    });\n\n    commentInput.addEventListener('blur', function () {\n        setTimeout(hideMenu, 120);\n    });\n});\n</script>\n\n</div>\n{% else %}\n{# Invoice not found state #}\n<div class="py-12">\n    {{ empty_state('Invoice not found', 'The invoice you are looking for is unavailable.', 'document', 'Back to AP Invoices', '/finance/ap/invoices') }}\n</div>\n{% endif %}\n{% endblock %}\n
+{% extends "finance/base_finance.html" %}
+{% from "components/macros.html" import empty_state, status_badge, icon_svg %}
+{% from "components/_file_upload.html" import file_upload_zone %}
+
+{% block page_title %}AP Invoice{% endblock %}
+
+{% block breadcrumbs %}
+<nav class="text-sm text-slate-500 dark:text-slate-400" aria-label="Breadcrumb">
+    <ol class="flex items-center gap-2">
+        <li><a href="/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Dashboard</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/dashboard" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Finance</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">Accounts Payable</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/finance/ap/invoices" class="hover:text-teal-600 dark:hover:text-teal-400 transition-colors">AP Invoices</a></li>
+        <li class="flex items-center gap-2">{{ icon_svg("chevron-right", "h-4 w-4") }} <span class="font-medium text-slate-900 dark:text-white" aria-current="page">{{ invoice.invoice_number if invoice else "Invoice" }}</span></li>
+    </ol>
+</nav>
+{% endblock %}
+
+{% block header_actions %}
+{% if invoice %}
+<div class="flex flex-wrap items-center gap-2">
+    <a href="/finance/remita/generate?source_type=ap_invoice&source_id={{ invoice.invoice_id }}&amount={{ invoice.balance_raw }}&description={{ ('Remita payment for ' ~ invoice.invoice_number) | urlencode }}"
+       class="btn btn-secondary">
+        {{ icon_svg("plus", "h-4 w-4") }}
+        Generate RRR
+    </a>
+    {# Print button - always available #}
+    <button type="button" onclick="window.print()" class="btn btn-secondary" aria-label="Print invoice" title="Print invoice">
+        {{ icon_svg("printer", "h-4 w-4") }}
+    </button>
+
+    {# DRAFT status actions #}
+    {% if invoice.status == 'DRAFT' %}
+    <a href="/finance/ap/invoices/{{ invoice.invoice_id }}/edit" class="btn btn-secondary" aria-label="Edit invoice" title="Edit invoice">
+        {{ icon_svg("edit", "h-4 w-4") }}
+    </a>
+    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/submit" class="inline">
+        {{ request.state.csrf_form | safe }}
+        <button type="submit" class="btn btn-primary">
+            <span class="btn-spinner"></span>
+            {{ icon_svg("check-circle", "h-4 w-4 btn-hide-on-load") }}
+            <span class="btn-hide-on-load">Submit for Approval</span>
+        </button>
+    </form>
+    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/delete"
+          onsubmit="return confirm('Are you sure you want to delete this invoice? This action cannot be undone.');">
+        {{ request.state.csrf_form | safe }}
+        <button type="submit" class="btn btn-danger-outline" aria-label="Delete invoice" title="Delete invoice">
+            <span class="btn-spinner"></span>
+            {{ icon_svg("trash", "h-4 w-4 btn-hide-on-load") }}
+        </button>
+    </form>
+    {% endif %}
+
+    {# SUBMITTED status actions #}
+    {% if invoice.status == 'SUBMITTED' %}
+    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/approve" class="inline">
+        {{ request.state.csrf_form | safe }}
+        <button type="submit" class="btn btn-success">
+            <span class="btn-spinner"></span>
+            {{ icon_svg("check", "h-4 w-4 btn-hide-on-load") }}
+            <span class="btn-hide-on-load">Approve</span>
+        </button>
+    </form>
+    <a href="/finance/ap/invoices/{{ invoice.invoice_id }}/reject" class="btn btn-secondary">
+        {{ icon_svg("x-mark", "h-4 w-4") }}
+        <span>Reject</span>
+    </a>
+    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/void"
+          onsubmit="return confirm('Are you sure you want to void this invoice?');">
+        {{ request.state.csrf_form | safe }}
+        <button type="submit" class="btn btn-danger-outline">
+            <span class="btn-spinner"></span>
+            <span class="btn-hide-on-load">Void</span>
+        </button>
+    </form>
+    {% endif %}
+
+    {# APPROVED status actions #}
+    {% if invoice.status == 'APPROVED' %}
+    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/post" class="inline">
+        {{ request.state.csrf_form | safe }}
+        <button type="submit" class="btn btn-success">
+            <span class="btn-spinner"></span>
+            {{ icon_svg("document", "h-4 w-4 btn-hide-on-load") }}
+            <span class="btn-hide-on-load">Post to Ledger</span>
+        </button>
+    </form>
+    <form method="POST" action="/finance/ap/invoices/{{ invoice.invoice_id }}/void"
+          onsubmit="return confirm('Are you sure you want to void this invoice?');">
+        {{ request.state.csrf_form | safe }}
+        <button type="submit" class="btn btn-danger-outline">
+            <span class="btn-spinner"></span>
+            <span class="btn-hide-on-load">Void</span>
+        </button>
+    </form>
+    {% endif %}
+
+    {# Keep payment CTA aligned with the AP payment form eligibility. #}
+    {% if invoice.can_record_payment %}
+    <a href="/finance/ap/payments/new?invoice_id={{ invoice.invoice_id }}" class="btn btn-success">
+        {{ icon_svg("currency", "h-4 w-4") }}
+        Record Payment
+    </a>
+    {% endif %}
+
+    {# Always show New Invoice button #}
+    <a href="/finance/ap/invoices/new" class="btn btn-primary">
+        {{ icon_svg("plus", "h-4 w-4") }}
+        New Invoice
+    </a>
+
+    <div x-data="{ open: false }" class="relative">
+        <button @click="open = !open" @click.away="open = false"
+                class="btn btn-secondary" :aria-expanded="open">
+            {{ icon_svg("chevron-down", "h-4 w-4") }}
+        </button>
+        <div x-show="open" x-cloak x-transition
+             class="absolute right-0 top-full mt-2 w-56 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 shadow-lg z-50 py-1">
+            <a href="/finance/ap/invoices/new?duplicate_from={{ invoice.invoice_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
+                {{ icon_svg("document", "h-4 w-4 text-slate-400") }}
+                Duplicate Invoice
+            </a>
+            <a href="/automation/recurring/new?source_type=bill&source_id={{ invoice.invoice_id }}" class="flex items-center gap-3 px-4 py-2.5 text-sm text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-700/50 transition-colors">
+                {{ icon_svg("clock", "h-4 w-4 text-slate-400") }}
+                Make Recurring
+            </a>
+        </div>
+    </div>
+</div>
+{% endif %}
+{% endblock %}
+
+{% block content %}
+{% if error %}
+<div class="mb-6 rounded-xl border border-red-200 bg-red-50 p-4 dark:border-red-800 dark:bg-red-900/20">
+    <div class="flex items-center gap-3">
+        {{ icon_svg("exclamation-circle", "h-5 w-5 text-red-500") }}
+        <p class="text-sm font-medium text-red-700 dark:text-red-400">{{ error }}</p>
+    </div>
+</div>
+{% endif %}
+
+{% if invoice %}
+{% set print_document = invoice %}
+{% set print_document_type = 'supplier_invoice' %}
+{% set print_party = supplier %}
+{% set print_lines = lines %}
+{% set print_logo_url = (org_branding.report_logo_url if org_branding is defined and org_branding and org_branding.report_logo_url else (brand.logo_url if brand is defined and brand and brand.logo_url else '')) %}
+{% set print_org_name = organization.legal_name if organization is defined and organization and organization.legal_name else 'Dotmac Technologies Ltd' %}
+{% set print_org_address = organization.address if organization is defined and organization and organization.address else '' %}
+{% set print_org_phone = organization.phone if organization is defined and organization and organization.phone else '' %}
+{% include "finance/partials/_document_print_sheet.html" %}
+<div class="invoice-screen-view">
+{# Define workflow steps for AP Invoice #}
+{% set workflow_steps = [
+    {'key': 'DRAFT', 'label': 'Draft', 'icon': 'edit'},
+    {'key': 'SUBMITTED', 'label': 'Submitted', 'icon': 'send'},
+    {'key': 'APPROVED', 'label': 'Approved', 'icon': 'check'},
+    {'key': 'POSTED', 'label': 'Posted', 'icon': 'book'},
+    {'key': 'PAID', 'label': 'Paid', 'icon': 'currency'}
+] %}
+
+{% set status_order = {'DRAFT': 0, 'SUBMITTED': 1, 'APPROVED': 2, 'POSTED': 3, 'PARTIALLY_PAID': 3, 'OVERDUE': 3, 'PAID': 4, 'REJECTED': -1, 'VOID': -1, 'VOIDED': -1, 'CANCELLED': -1} %}
+{% set current_status_index = status_order.get(invoice.status, 0) %}
+
+{# Workflow Stepper - Hidden on print #}
+<div class="workflow-stepper print:hidden">
+    {% for step in workflow_steps %}
+    {% set step_index = loop.index0 %}
+    {% set is_complete = current_status_index > step_index or (loop.last and current_status_index == step_index) %}
+    {% set is_current = current_status_index == step_index %}
+    {% set is_voided = invoice.status in ['REJECTED', 'VOID', 'VOIDED', 'CANCELLED'] %}
+    <div class="workflow-step {% if is_complete %}workflow-step-complete{% elif is_current and not is_voided %}workflow-step-current{% endif %}">
+        <div class="workflow-step-number">
+            {% if is_complete %}
+            {{ icon_svg("check", "h-4 w-4") }}
+            {% else %}
+            {{ loop.index }}
+            {% endif %}
+        </div>
+        <span class="workflow-step-label">{{ step.label }}</span>
+        {% if not loop.last %}
+        <div class="workflow-step-connector"></div>
+        {% endif %}
+    </div>
+    {% endfor %}
+</div>
+
+{# Terminal Alert #}
+{% if invoice.status in ['REJECTED', 'VOID', 'VOIDED', 'CANCELLED'] %}
+<div class="mb-6 rounded-xl border-2 border-red-300 bg-red-50 p-4 dark:border-red-700 dark:bg-red-900/20 print:border print:border-red-400">
+    <div class="flex items-center gap-3">
+        {{ icon_svg("ban", "h-6 w-6 text-red-500") }}
+        <div>
+            <p class="font-semibold text-red-700 dark:text-red-400">Invoice {{ invoice.status | replace('_', ' ') | title }}</p>
+            <p class="text-sm text-red-600 dark:text-red-500">This invoice has been {{ invoice.status|lower }} and cannot be modified.</p>
+        </div>
+    </div>
+</div>
+{% endif %}
+
+<div class="space-y-6">
+    {# Main Invoice Document Card #}
+    <div class="document-card">
+                {% set doc_title = "Supplier Invoice" %}
+        {% set doc_number = invoice.invoice_number %}
+        {% set doc_status = invoice.status | replace('_', ' ') | title %}
+        {% include "partials/_document_header.html" %}
+        <div class="document-header">
+            <div class="flex flex-wrap items-start justify-between gap-4">
+                <div>
+                    {% if invoice.supplier_invoice_number %}
+                    <div class="text-sm text-slate-500 dark:text-slate-400">
+                        Supplier Ref: <span class="font-medium">{{ invoice.supplier_invoice_number }}</span>
+                    </div>
+                    {% endif %}
+                </div>
+                <div class="flex flex-col items-end gap-2">
+                    {# Status Badge #}
+                    {% if invoice.is_overdue %}
+                    {{ status_badge('OVERDUE', 'sm') }}
+                    {% else %}
+                    {{ status_badge(invoice.status | default('draft'), 'sm') }}
+                    {% endif %}
+                </div>
+            </div>
+
+            {# Invoice Dates Row #}
+            <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4 sm:grid-cols-4">
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Created</div>
+                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.created_at | default("-") }}</div>
+                </div>
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Invoice Date</div>
+                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.invoice_date }}</div>
+                </div>
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Received Date</div>
+                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.received_date | default("-") }}</div>
+                </div>
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Due Date</div>
+                    <div class="mt-1 font-medium {% if invoice.is_overdue %}text-rose-600 dark:text-rose-400{% else %}text-slate-900 dark:text-white{% endif %}">
+                        {{ invoice.due_date }}
+                        {% if invoice.is_overdue %}
+                        <span class="ml-1 text-xs">(Overdue)</span>
+                        {% endif %}
+                    </div>
+                </div>
+                <div>
+                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Currency</div>
+                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.currency | default("NGN") }}</div>
+                </div>
+            </div>
+
+            {% if invoice.purpose %}
+            <div class="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Purpose</div>
+                <div class="mt-2 text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">{{ invoice.purpose }}</div>
+            </div>
+            {% endif %}
+        </div>
+
+        <div class="document-body">
+            {# Supplier Section #}
+            <div class="document-section">
+                <div class="document-section-title">Supplier</div>
+                <div class="document-row">
+                    <span class="document-row-label">Supplier Name</span>
+                    <span class="document-row-value font-semibold">{{ supplier.supplier_name | default(invoice.supplier_name) }}</span>
+                </div>
+                {% if supplier.supplier_code %}
+                <div class="document-row">
+                    <span class="document-row-label">Supplier Code</span>
+                    <span class="document-row-value">{{ supplier.supplier_code }}</span>
+                </div>
+                {% endif %}
+                {% set tin = supplier.tax_id if supplier.tax_id else invoice.supplier_tin %}
+                {% if tin %}
+                <div class="document-row">
+                    <span class="document-row-label">TIN</span>
+                    <span class="document-row-value font-mono">{{ tin }}</span>
+                </div>
+                {% endif %}
+                {% if supplier.email %}
+                <div class="document-row">
+                    <span class="document-row-label">Email</span>
+                    <span class="document-row-value">{{ supplier.email }}</span>
+                </div>
+                {% endif %}
+                {% if supplier.phone %}
+                <div class="document-row">
+                    <span class="document-row-label">Phone</span>
+                    <span class="document-row-value">{{ supplier.phone }}</span>
+                </div>
+                {% endif %}
+                {% if supplier.address or invoice.supplier_address %}
+                <div class="document-row">
+                    <span class="document-row-label">Address</span>
+                    <span class="document-row-value">{{ supplier.address | default(invoice.supplier_address) }}</span>
+                </div>
+                {% endif %}
+            </div>
+
+            {% if org_tin %}
+            <div class="document-section">
+                <div class="document-section-title">Tax Information</div>
+                <div class="document-row">
+                    <span class="document-row-label">Our TIN</span>
+                    <span class="document-row-value font-mono">{{ org_tin }}</span>
+                </div>
+            </div>
+            {% endif %}
+
+            {# Invoice Lines Section #}
+            <div class="document-section">
+                <div class="document-section-title">Invoice Lines</div>
+                <div class="table-container -mx-4 sm:mx-0">
+                    <table class="table min-w-[500px]">
+                        <thead>
+                            <tr>
+                                <th scope="col">Description</th>
+                                <th scope="col" class="text-right">Qty</th>
+                                <th scope="col" class="text-right">Unit Price</th>
+                                <th scope="col" class="text-right">VAT/Tax</th>
+                                <th scope="col" class="text-right">Amount</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for line in lines %}
+                            <tr>
+                                <td class="text-sm text-slate-900 dark:text-white">
+                                    <div class="font-medium">{{ line.description }}</div>
+                                    {% if line.account_code %}
+                                    <div class="text-xs text-slate-500">GL: {{ line.account_code }}</div>
+                                    {% endif %}
+                                    {% if line.receipt_approval %}
+                                    <div class="mt-1 text-xs">
+                                        <a href="{{ line.receipt_approval.url }}" class="text-teal-600 hover:text-teal-700 dark:text-teal-400">
+                                            Store receipt: {{ line.receipt_approval.status | replace('_', ' ') | title }}
+                                        </a>
+                                    </div>
+                                    {% elif line.auto_receipt_transaction_id %}
+                                    <div class="mt-1 text-xs text-emerald-600 dark:text-emerald-400">Inventory receipt posted</div>
+                                    {% endif %}
+                                </td>
+                                <td class="table-cell-amount text-slate-600 dark:text-slate-300">{{ line.quantity }}</td>
+                                <td class="table-cell-amount text-slate-600 dark:text-slate-300">{{ line.unit_price }}</td>
+                                <td class="table-cell-amount text-slate-600 dark:text-slate-300">
+                                    {% if line.vat_amount_raw and line.vat_amount_raw > 0 %}
+                                    <div>{{ line.vat_amount }}</div>
+                                    {% if line.vat_label %}
+                                    <div class="text-xs text-emerald-600 dark:text-emerald-400">{{ line.vat_label }}</div>
+                                    {% endif %}
+                                    {% elif line.tax_amount_raw and line.tax_amount_raw > 0 %}
+                                    <div>{{ line.tax_amount }}</div>
+                                    {% if line.tax_code or line.tax_name %}
+                                    <div class="text-xs text-slate-500">{{ line.tax_code or line.tax_name }}</div>
+                                    {% endif %}
+                                    {% else %}
+                                    <span class="text-xs text-slate-400 dark:text-slate-500">No Tax</span>
+                                    {% endif %}
+                                </td>
+                                <td class="table-cell-amount font-medium text-slate-900 dark:text-white">{{ line.display_line_amount or line.line_amount }}</td>
+                            </tr>
+                            {% else %}
+                            <tr>
+                                <td colspan="5" class="py-12">
+                                    {{ empty_state('No invoice lines', 'This invoice has no line items yet.', 'document') }}
+                                </td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            {# Totals Section #}
+            <div class="document-section border-t-2 border-slate-200 pt-4 dark:border-slate-700">
+                <div class="ml-auto max-w-xs space-y-2">
+                    <div class="document-row">
+                        <span class="document-row-label">Subtotal</span>
+                        <span class="document-row-value font-mono">{{ invoice.display_subtotal | default(invoice.subtotal) | default("0.00") }}</span>
+                    </div>
+                    {% if invoice.discount_amount and invoice.discount_amount != 0 %}
+                    <div class="document-row">
+                        <span class="document-row-label">Discount</span>
+                        <span class="document-row-value font-mono text-rose-600 dark:text-rose-400">-{{ invoice.discount_amount }}</span>
+                    </div>
+                    {% endif %}
+                    <div class="document-row">
+                        <span class="document-row-label">Tax (VAT)</span>
+                        <span class="document-row-value font-mono">{{ invoice.display_tax_added | default(invoice.display_tax_amount) | default(invoice.tax_amount) | default("0.00") }}</span>
+                    </div>
+                    {% if invoice.withholding_tax and invoice.withholding_tax != 0 %}
+                    <div class="document-row">
+                        <span class="document-row-label">Withholding Tax</span>
+                        <span class="document-row-value font-mono text-amber-600 dark:text-amber-400">-{{ invoice.withholding_tax }}</span>
+                    </div>
+                    {% endif %}
+                    <div class="document-total-row">
+                        <span class="document-total-label">Total Amount</span>
+                        <span class="document-total-value font-mono">{{ invoice.total_amount | default("0.00") }}</span>
+                    </div>
+                    {% if invoice.withholding_tax_raw and invoice.withholding_tax_raw > 0 %}
+                    <div class="document-row border-t border-slate-200 pt-2 dark:border-slate-700">
+                        <span class="document-row-label font-semibold text-slate-700 dark:text-slate-300">Amount Payable</span>
+                        <span class="document-row-value font-mono font-semibold text-teal-700 dark:text-teal-400">{{ invoice.amount_payable }}</span>
+                    </div>
+                    {% endif %}
+                    {% if invoice.amount_paid_raw and invoice.amount_paid_raw > 0 %}
+                    <div class="document-row">
+                        <span class="document-row-label text-emerald-600 dark:text-emerald-400">Amount Paid</span>
+                        <span class="document-row-value font-mono text-emerald-600 dark:text-emerald-400">{{ invoice.amount_paid }}</span>
+                    </div>
+                    {% endif %}
+                </div>
+            </div>
+        </div>
+
+        {# Document Footer - Balance Due #}
+        <div class="document-footer">
+            <div class="flex items-center justify-between">
+                <span class="document-total-label">Balance Due</span>
+                <span class="document-total-value document-total-value-large font-mono {% if invoice.is_overdue %}text-rose-600 dark:text-rose-400{% endif %}">
+                    {{ invoice.balance | default(invoice.total_amount) | default("0.00") }}
+                </span>
+            </div>
+            {% if invoice.status == 'PAID' %}
+            <div class="mt-2 text-center text-sm text-emerald-600 dark:text-emerald-400">
+                {{ icon_svg("check-circle", "mr-1 inline h-4 w-4") }}
+                Paid in Full
+            </div>
+            {% endif %}
+        </div>
+    </div>
+
+    {# Notes Section #}
+    {% if invoice.notes or invoice.internal_notes %}
+    <div class="grid gap-6 lg:grid-cols-2 print:grid-cols-1">
+        {% if invoice.notes %}
+        <div class="card">
+            <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {{ icon_svg("chat", "h-4 w-4") }}
+                Notes
+            </h3>
+            <p class="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{{ invoice.notes }}</p>
+        </div>
+        {% endif %}
+        {% if invoice.internal_notes %}
+        <div class="card print:hidden">
+            <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {{ icon_svg("lock-closed", "h-4 w-4") }}
+                Internal Notes
+            </h3>
+            <p class="text-sm text-slate-600 dark:text-slate-300 whitespace-pre-wrap">{{ invoice.internal_notes }}</p>
+        </div>
+        {% endif %}
+    </div>
+    {% endif %}
+
+    {# Payment History - Only show if there are payments #}
+    {% if payments and payments|length > 0 %}
+    <div class="card print:break-inside-avoid">
+        <h3 class="mb-4 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {{ icon_svg("cash", "h-4 w-4") }}
+            Payment History
+        </h3>
+        <div class="table-container">
+            <table class="table">
+                <thead>
+                    <tr>
+                        <th scope="col">Date</th>
+                        <th scope="col">Reference</th>
+                        <th scope="col">Method</th>
+                        <th scope="col" class="text-right">Amount</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for payment in payments %}
+                    <tr>
+                        <td class="text-slate-600 dark:text-slate-300">{{ payment.payment_date }}</td>
+                        <td>
+                            <a href="/finance/ap/payments/{{ payment.payment_id }}" class="text-primary-600 hover:text-primary-700 dark:text-primary-400">
+                                {{ payment.payment_number }}
+                            </a>
+                        </td>
+                        <td class="text-slate-600 dark:text-slate-300">{{ payment.payment_method | default("-") }}</td>
+                        <td class="table-cell-amount text-emerald-600 dark:text-emerald-400">{{ payment.amount }}</td>
+                    </tr>
+                    {% else %}
+                    <tr>
+                        <td colspan="99" class="p-0">
+                            {{ empty_state("No payments found", "There are no payments to display.") }}
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    {# Comments Section #}
+    <div id="comments" class="card print:hidden">
+        <div class="flex items-center justify-between mb-4">
+            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                <svg class="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M7 8h10M7 12h7m-2 8l-4-4H5a2 2 0 01-2-2V6a2 2 0 012-2h14a2 2 0 012 2v8a2 2 0 01-2 2h-3l-4 4z"/>
+                </svg>
+                Comments
+            </h3>
+        </div>
+
+        <form action="/finance/ap/invoices/{{ invoice.invoice_id }}/comments" method="POST" class="mb-4 space-y-3">
+            {{ request.state.csrf_form | safe }}
+            <div>
+                <label for="comment" class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Add Comment</label>
+                <div class="relative">
+                    <textarea aria-label="Add internal comment. Type @ to mention a teammate..." id="comment"
+                              name="comment"
+                              rows="3"
+                              required
+                              placeholder="Add internal comment. Type @ to mention a teammate..."
+                              class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-700 dark:text-white"></textarea>
+                    <div id="comment_mentions"
+                         class="absolute left-0 right-0 z-20 mt-1 hidden overflow-hidden rounded-lg border border-slate-200 bg-white shadow-lg dark:border-slate-700 dark:bg-slate-800"></div>
+                </div>
+                <p class="mt-1 text-xs text-slate-500 dark:text-slate-400">Tag teammates directly in this field, for example <code>@Glory Olubo kindly review</code>.</p>
+            </div>
+            <div class="flex justify-end">
+                <button type="submit" class="btn btn-primary btn-sm">
+                    <span class="btn-spinner"></span>
+                    <span class="btn-hide-on-load">Add Comment</span>
+                </button>
+            </div>
+        </form>
+
+        {% if invoice.comments %}
+        <div class="rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700 dark:border-slate-700 dark:bg-slate-800/50 dark:text-slate-300 whitespace-pre-wrap">{{ invoice.comments }}</div>
+        {% else %}
+        <div class="py-6 text-center">
+            {{ empty_state('No comments yet', 'Add a comment to capture context on this invoice.', 'document') }}
+        </div>
+        {% endif %}
+    </div>
+
+    {# Attachments Section #}
+    <div class="card print:hidden" x-data="{ showUpload: false }">
+        <div class="flex items-center justify-between mb-4">
+            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {{ icon_svg("paperclip", "h-4 w-4") }}
+                Attachments
+                <span class="ml-1 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-700 dark:text-slate-400">
+                    {{ attachments | length if attachments else 0 }}
+                </span>
+            </h3>
+            <button type="button" @click="showUpload = !showUpload" class="btn btn-secondary btn-sm">
+                {{ icon_svg("plus", "h-4 w-4") }}
+                Upload
+            </button>
+        </div>
+
+        {# Upload Form - Collapsible #}
+        <div x-show="showUpload" x-collapse class="mb-4">
+            <form action="/finance/ap/invoices/{{ invoice.invoice_id }}/attachments" method="POST" enctype="multipart/form-data"
+                  class="rounded-lg border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">
+                {{ request.state.csrf_form | safe }}
+                <div class="grid gap-4 sm:grid-cols-2">
+                    <div>
+                        {{ file_upload_zone(
+                            name="file",
+                            label="File",
+                            accept=".pdf,.jpg,.jpeg,.png,.gif,.doc,.docx,.xls,.xlsx,.txt,.csv",
+                            max_size_mb=10,
+                            hint="PDF, images, Office documents up to 10MB"
+                        ) }}
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-2">Description (optional)</label>
+                        <input aria-label="e.g., Original invoice scan" type="text" name="description" placeholder="e.g., Original invoice scan"
+                               class="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-primary-500 focus:outline-none focus:ring-1 focus:ring-primary-500 dark:border-slate-600 dark:bg-slate-700 dark:text-white">
+                    </div>
+                </div>
+                <div class="mt-4 flex justify-end gap-2">
+                    <button type="button" @click="showUpload = false" class="btn btn-secondary btn-sm">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm">
+                        <span class="btn-spinner"></span>
+                        <span class="btn-hide-on-load">Upload File</span>
+                    </button>
+                </div>
+            </form>
+        </div>
+
+        {# Attachments List #}
+        {% if attachments %}
+        <div class="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-700">
+            {% for att in attachments %}
+            <div class="flex items-center justify-between p-3 hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                <div class="flex items-center gap-3">
+                    <div class="flex h-10 w-10 items-center justify-center rounded-lg bg-slate-100 dark:bg-slate-700">
+                        {% if 'pdf' in (att.content_type | default('', true)) %}
+                        {{ icon_svg("document-text", "h-5 w-5 text-red-500") }}
+                        {% elif 'image' in (att.content_type | default('', true)) %}
+                        {{ icon_svg("photograph", "h-5 w-5 text-green-500") }}
+                        {% else %}
+                        {{ icon_svg("document", "h-5 w-5 text-slate-400") }}
+                        {% endif %}
+                    </div>
+                    <div>
+                        <p class="text-sm font-medium text-slate-900 dark:text-white">{{ att.file_name }}</p>
+                        <p class="text-xs text-slate-500 dark:text-slate-400">
+                            {{ att.file_size_display | default("-") }}
+                            {% if att.uploaded_at %}&middot; {{ att.uploaded_at | format_datetime }}{% endif %}
+                        </p>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1">
+                    <a href="{{ att.download_url }}"
+                       class="rounded p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-700 dark:hover:text-slate-300"
+                       title="Download" aria-label="Download">
+                        {{ icon_svg("download", "h-4 w-4") }}
+                    </a>
+                    <form action="/finance/ap/attachments/{{ att.attachment_id }}/delete" method="POST" class="inline"
+                          onsubmit="return confirm('Delete this attachment?');">
+                        {{ request.state.csrf_form | safe }}
+                        <button type="submit"
+                                class="rounded p-2 text-slate-400 hover:bg-red-100 hover:text-red-600 dark:hover:bg-red-900/30 dark:hover:text-red-400"
+                                title="Delete" aria-label="Delete">
+                            {{ icon_svg("trash", "h-4 w-4") }}
+                        </button>
+                    </form>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% else %}
+        <div class="py-8 text-center">
+            {{ empty_state('No attachments yet', 'Upload your first file to keep supporting documents together.', 'document') }}
+            <button type="button" @click="showUpload = true" class="btn btn-secondary btn-sm mt-4">
+                Upload your first file
+            </button>
+        </div>
+        {% endif %}
+    </div>
+
+    {% include "finance/ap/_recent_activity.html" %}
+
+    {# Audit Trail - Collapsible #}
+    {% if invoice.created_at or invoice.updated_at or invoice.posted_at %}
+    <div class="card print:hidden" x-data="{ expanded: false }">
+        <button type="button"
+                @click="expanded = !expanded"
+                class="flex w-full items-center justify-between text-left">
+            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                {{ icon_svg("clock", "h-4 w-4") }}
+                Audit Trail
+            </h3>
+            <svg class="h-5 w-5 text-slate-400 transition-transform" :class="{ 'rotate-180': expanded }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+            </svg>
+        </button>
+        <div x-show="expanded" x-collapse class="mt-4 space-y-2 text-sm">
+            {% if invoice.created_at %}
+            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+                    {{ icon_svg("plus", "h-3 w-3") }}
+                </span>
+                <span>Created {{ invoice.created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
+            </div>
+            {% endif %}
+            {% if invoice.submitted_at %}
+            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/30">
+                    {{ icon_svg("paper-airplane", "h-3 w-3 text-blue-600 dark:text-blue-400") }}
+                </span>
+                <span>Submitted {{ invoice.submitted_at }}{% if invoice.submitted_by %} by {{ invoice.submitted_by }}{% endif %}</span>
+            </div>
+            {% endif %}
+            {% if invoice.approved_at %}
+            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30">
+                    {{ icon_svg("check", "h-3 w-3 text-emerald-600 dark:text-emerald-400") }}
+                </span>
+                <span>Approved {{ invoice.approved_at }}{% if invoice.approved_by %} by {{ invoice.approved_by }}{% endif %}</span>
+            </div>
+            {% endif %}
+            {% if invoice.posted_at %}
+            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-purple-100 dark:bg-purple-900/30">
+                    {{ icon_svg("document", "h-3 w-3 text-purple-600 dark:text-purple-400") }}
+                </span>
+                <span>Posted {{ invoice.posted_at }}{% if invoice.posted_by %} by {{ invoice.posted_by }}{% endif %}</span>
+            </div>
+            {% endif %}
+            {% if invoice.updated_at and invoice.updated_at != invoice.created_at %}
+            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+                    {{ icon_svg("edit", "h-3 w-3") }}
+                </span>
+                <span>Last updated {{ invoice.updated_at }}</span>
+            </div>
+            {% endif %}
+        </div>
+    </div>
+    {% endif %}
+</div>
+
+{# Print Styles #}
+<style>
+@media print {
+    /* Hide non-essential elements */
+    .print\:hidden {
+        display: none !important;
+    }
+
+    /* Ensure page breaks work well */
+    .print\:break-inside-avoid {
+        break-inside: avoid;
+    }
+
+    /* Ensure document card prints cleanly */
+    .document-card {
+        box-shadow: none !important;
+        border: 1px solid #e2e8f0 !important;
+    }
+
+    /* Ensure monospace fonts for amounts */
+    .font-mono {
+        font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+    }
+}
+</style>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const commentInput = document.getElementById('comment');
+    const mentionsMenu = document.getElementById('comment_mentions');
+    if (!commentInput || !mentionsMenu) return;
+
+    let activeItems = [];
+    let activeIndex = -1;
+    let activeStart = -1;
+    let activeCaret = -1;
+
+    const hideMenu = function () {
+        mentionsMenu.classList.add('hidden');
+        mentionsMenu.innerHTML = '';
+        activeItems = [];
+        activeIndex = -1;
+        activeStart = -1;
+        activeCaret = -1;
+    };
+
+    const escapeHtml = function (value) {
+        return String(value || '')
+            .replaceAll('&', '&amp;')
+            .replaceAll('<', '&lt;')
+            .replaceAll('>', '&gt;')
+            .replaceAll('"', '&quot;')
+            .replaceAll("'", '&#39;');
+    };
+
+    const mentionContext = function () {
+        const caret = commentInput.selectionStart || 0;
+        const before = commentInput.value.slice(0, caret);
+        const atPos = before.lastIndexOf('@');
+        if (atPos < 0) return null;
+
+        const previousChar = atPos === 0 ? ' ' : before[atPos - 1];
+        if (!/\s|[([{]/.test(previousChar)) return null;
+
+        const query = before.slice(atPos + 1);
+        if (!query || /\s/.test(query) || query.length < 1) return null;
+        return { query, start: atPos, caret };
+    };
+
+    const renderMenu = function () {
+        if (!activeItems.length) {
+            hideMenu();
+            return;
+        }
+
+        mentionsMenu.innerHTML = activeItems.map(function (item, idx) {
+            const activeClass = idx === activeIndex ? 'bg-slate-100 dark:bg-slate-700' : '';
+            return `
+                <button type="button" data-index="${idx}" class="flex w-full items-center justify-between px-3 py-2 text-left text-sm text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-700 ${activeClass}">
+                    <span class="font-medium">${escapeHtml(item.name)}</span>
+                    <span class="ml-3 text-xs text-slate-500 dark:text-slate-400">${escapeHtml(item.email)}</span>
+                </button>
+            `;
+        }).join('');
+
+        mentionsMenu.classList.remove('hidden');
+    };
+
+    const applyMention = function (item) {
+        if (!item || activeStart < 0 || activeCaret < 0) return;
+        const before = commentInput.value.slice(0, activeStart);
+        const after = commentInput.value.slice(activeCaret);
+        const mentionText = `@${item.name} `;
+        commentInput.value = `${before}${mentionText}${after}`;
+        const nextPos = before.length + mentionText.length;
+        commentInput.setSelectionRange(nextPos, nextPos);
+        commentInput.focus();
+        hideMenu();
+    };
+
+    const fetchMentions = async function () {
+        const ctx = mentionContext();
+        if (!ctx) {
+            hideMenu();
+            return;
+        }
+        activeStart = ctx.start;
+        activeCaret = ctx.caret;
+        const url = `/finance/ap/people/search?q=${encodeURIComponent(ctx.query)}&limit=25`;
+        try {
+            const response = await fetch(url, {
+                headers: { 'X-Requested-With': 'fetch' },
+                credentials: 'same-origin'
+            });
+            if (!response.ok) {
+                hideMenu();
+                return;
+            }
+            const payload = await response.json();
+            activeItems = Array.isArray(payload.items) ? payload.items : [];
+            activeIndex = activeItems.length ? 0 : -1;
+            renderMenu();
+        } catch (_) {
+            hideMenu();
+        }
+    };
+
+    commentInput.addEventListener('input', function () {
+        void fetchMentions();
+    });
+
+    commentInput.addEventListener('keydown', function (event) {
+        if (mentionsMenu.classList.contains('hidden')) return;
+        if (!activeItems.length) return;
+
+        if (event.key === 'ArrowDown') {
+            event.preventDefault();
+            activeIndex = (activeIndex + 1) % activeItems.length;
+            renderMenu();
+            return;
+        }
+        if (event.key === 'ArrowUp') {
+            event.preventDefault();
+            activeIndex = (activeIndex - 1 + activeItems.length) % activeItems.length;
+            renderMenu();
+            return;
+        }
+        if (event.key === 'Enter' && activeIndex >= 0) {
+            event.preventDefault();
+            applyMention(activeItems[activeIndex]);
+            return;
+        }
+        if (event.key === 'Escape') {
+            hideMenu();
+        }
+    });
+
+    mentionsMenu.addEventListener('mousedown', function (event) {
+        const button = event.target.closest('button[data-index]');
+        if (!button) return;
+        event.preventDefault();
+        const idx = Number(button.getAttribute('data-index'));
+        if (Number.isNaN(idx)) return;
+        applyMention(activeItems[idx]);
+    });
+
+    commentInput.addEventListener('blur', function () {
+        setTimeout(hideMenu, 120);
+    });
+});
+</script>
+
+</div>
+{% else %}
+{# Invoice not found state #}
+<div class="py-12">
+    {{ empty_state('Invoice not found', 'The invoice you are looking for is unavailable.', 'document', 'Back to AP Invoices', '/finance/ap/invoices') }}
+</div>
+{% endif %}
+{% endblock %}
+
