@@ -36,6 +36,7 @@ from app.models.finance.ap.supplier_invoice import (
 )
 from app.models.finance.ap.supplier_invoice_line import SupplierInvoiceLine
 from app.models.finance.ap.supplier_invoice_line_tax import SupplierInvoiceLineTax
+from app.schemas.finance.ap_invoice_bank_export import APInvoiceBankExportRequest
 from app.models.finance.ap.supplier_payment import SupplierPayment
 from app.models.finance.common.attachment import AttachmentCategory
 from app.models.finance.gl.account import Account
@@ -902,7 +903,29 @@ class InvoiceWebService:
                 sort_dir=sort_dir,
             )
         )
+        if auth.has_permission("ap:payment_batches:export"):
+            from app.services.finance.ap.invoice_bank_export import (
+                APInvoiceBankExportService,
+            )
+
+            context["bank_debit_accounts"] = APInvoiceBankExportService(
+                db, auth.organization_id
+            ).list_debit_accounts()
         return templates.TemplateResponse(request, "finance/ap/invoices.html", context)
+
+    @staticmethod
+    def export_invoice_bank_upload_response(
+        auth: WebAuthContext,
+        db: Session,
+        payload: APInvoiceBankExportRequest,
+    ):
+        """Download a bank template populated from AP invoices."""
+        from app.services.finance.ap.invoice_bank_export import (
+            APInvoiceBankExportService,
+        )
+
+        service = APInvoiceBankExportService(db, auth.organization_id)
+        return service.export(**payload.model_dump())
 
     def invoice_new_form_response(
         self,

@@ -134,6 +134,19 @@ function bulkActions(config = {}) {
                 return;
             }
 
+            if (config.exportChoice && action === 'export' && !options.skipExportChoice) {
+                window.dispatchEvent(new CustomEvent('ap-invoice-export:open', {
+                    detail: {
+                        ids: [...this.selected],
+                        fullExport: () => this.performAction(action, endpoint, {
+                            data: { format: 'xlsx' },
+                            skipExportChoice: true,
+                        }),
+                    },
+                }));
+                return;
+            }
+
             // Show confirmation dialog if specified
             if (options.confirm) {
                 const confirmed = await this.showConfirm(options.confirm);

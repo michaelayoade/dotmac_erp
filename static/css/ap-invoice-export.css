@@ -1,0 +1,73 @@
+.ap-invoice-export-dialog {
+    width: min(32rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    margin: auto;
+    padding: 1.5rem;
+    overflow: auto;
+    border: 1px solid #cbd5e1;
+    border-radius: 1rem;
+    background: #fff;
+    color: #0f172a;
+    box-shadow: 0 24px 60px rgb(15 23 42 / 25%);
+}
+
+.ap-invoice-export-dialog:modal {
+    overscroll-behavior: contain;
+}
+
+.ap-invoice-export-dialog::backdrop {
+    overflow: hidden;
+    overscroll-behavior: contain;
+    background: rgb(15 23 42 / 60%);
+}
+
+.ap-invoice-export-option {
+    display: grid;
+    gap: 0.75rem;
+    margin-top: 1.25rem;
+    padding-top: 1.25rem;
+    border-top: 1px solid #e2e8f0;
+}
+
+.ap-invoice-export-option .btn {
+    justify-self: start;
+}
+
+.ap-invoice-export-cancel {
+    margin-top: 1.5rem;
+}
+
+.ap-invoice-export-errors {
+    margin-top: 1rem;
+    padding: 0.75rem;
+    border: 1px solid #fda4af;
+    border-radius: 0.5rem;
+    color: #9f1239;
+    background: #fff1f2;
+}
+
+.ap-invoice-export-errors[hidden] {
+    display: none;
+}
+
+.ap-invoice-export-errors ul {
+    margin-top: 0.5rem;
+    padding-left: 1.25rem;
+    list-style: disc;
+}
+
+.dark .ap-invoice-export-dialog {
+    border-color: #475569;
+    background: #1e293b;
+    color: #f8fafc;
+}
+
+.dark .ap-invoice-export-option {
+    border-color: #475569;
+}
+
+.dark .ap-invoice-export-errors {
+    border-color: #be123c;
+    color: #ffe4e6;
+    background: #4c0519;
+}

@@ -27,6 +27,7 @@ from fastapi.responses import (
 from sqlalchemy.orm import Session
 
 from app.services.finance.ap.invoice_bulk import get_ap_invoice_bulk_service
+from app.schemas.finance.ap_invoice_bank_export import APInvoiceBankExportRequest
 from app.services.finance.ap.web import ap_web_service
 from app.services.finance.rpt.async_exports import (
     INLINE_INVOICE_EXPORT_ROW_THRESHOLD,
@@ -411,6 +412,19 @@ async def export_all_ap_invoices(
         format,
         invoice_type,
     )
+
+
+@router.post(
+    "/invoices/bank-upload-export",
+    dependencies=[Depends(require_web_permission("ap:payment_batches:export"))],
+)
+def export_ap_invoice_bank_upload(
+    payload: APInvoiceBankExportRequest,
+    auth: WebAuthContext = Depends(require_web_permission("ap:invoices:read")),
+    db: Session = Depends(get_db_for_org),
+) -> Response:
+    """Download a bank upload file for filtered or selected invoices."""
+    return ap_web_service.export_invoice_bank_upload_response(auth, db, payload)
 
 
 @router.post("/invoices/export")
