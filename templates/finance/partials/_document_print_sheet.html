@@ -1,0 +1,95 @@
+{# Shared print sheet used by customer invoices, supplier invoices and purchase orders. #}
+{% set doc = print_document %}
+{% set party = print_party %}
+{% set is_po = print_document_type == 'purchase_order' %}
+{% set doc_number = doc.po_number if is_po else doc.invoice_number %}
+{% set doc_title = 'Purchase Order' if is_po else 'Supplier Invoice' %}
+{% set doc_date = doc.po_date if is_po else doc.invoice_date %}
+{% set total = doc.total_amount if doc.total_amount else '0.00' %}
+{% set subtotal = doc.subtotal if doc.subtotal else '0.00' %}
+{% set tax = doc.tax_amount if doc.tax_amount else '0.00' %}
+
+<div class="invoice-print-sheet" aria-hidden="true">
+    <div class="print-sheet-header">
+        <div class="print-company-info">
+            {% if print_logo_url %}<img src="{{ print_logo_url }}" alt="{{ print_org_name }} logo" class="print-company-logo">{% else %}<div class="print-company-name">{{ print_org_name }}</div>{% endif %}
+            {% if print_org_address %}<div class="print-company-address">{{ print_org_address }}</div>{% endif %}
+            {% if print_org_phone %}<div class="print-company-address">{{ print_org_phone }}</div>{% endif %}
+        </div>
+        <div class="print-document-info">
+            <div class="print-document-title">{{ doc_title }}</div>
+            <div class="print-document-number">{{ doc_number }}</div>
+            <div class="print-document-period">Date: {{ doc_date }}</div>
+        </div>
+    </div>
+
+    <div class="print-party-section">
+        <div class="print-party-details">
+            <div class="print-party-name">{{ party.supplier_name if party and party.supplier_name else (party.supplier_name if party else '') }}</div>
+            <div class="print-party-meta">
+                {% if is_po %}<span>Expected delivery: {{ doc.expected_delivery_date or '-' }}</span>{% else %}<span>Due: {{ doc.due_date }}</span>{% endif %}
+                <span>Currency: {{ doc.currency_code if is_po else doc.currency }}</span>
+                {% if party and party.supplier_code %}<span>Supplier Code: {{ party.supplier_code }}</span>{% endif %}
+            </div>
+            {% if party and party.email %}<div class="print-party-address">{{ party.email }}{% if party.phone %} · {{ party.phone }}{% endif %}</div>{% endif %}
+            {% if is_po and doc.terms_and_conditions %}<div class="print-purpose">{{ doc.terms_and_conditions }}</div>{% elif not is_po and doc.purpose %}<div class="print-purpose">{{ doc.purpose }}</div>{% endif %}
+        </div>
+        <div class="print-balance-box">
+            <div class="print-balance-label">{{ 'Total Amount' if is_po else 'Balance Due' }}</div>
+            <div class="print-balance-value">{{ total if is_po else (doc.balance if doc.balance else total) }}</div>
+        </div>
+    </div>
+
+    <div class="print-table-section">
+        <div class="print-table-title">{{ 'Order Lines' if is_po else 'Invoice Lines' }}</div>
+        <div class="table-container">
+            <table class="print-lines-table">
+                <thead><tr><th scope="col">Description</th><th scope="col">Qty</th><th scope="col">Unit Price</th><th scope="col">{{ 'Received' if is_po else 'VAT/Tax' }}</th><th scope="col">Amount</th></tr></thead>
+                <tbody>
+                {% for line in print_lines %}
+                <tr>
+                    <td><div>{{ line.description }}</div>{% if line.item_code %}<div class="print-line-meta">{{ line.item_code }}</div>{% endif %}</td>
+                    <td>{{ line.quantity_ordered if is_po else line.quantity }}</td>
+                    <td>{{ line.unit_price }}</td>
+                    <td>{% if is_po %}{{ line.quantity_received }}{% elif line.vat_amount_raw and line.vat_amount_raw > 0 %}<div>{{ line.vat_amount }}</div>{% elif line.tax_amount_raw and line.tax_amount_raw > 0 %}<div>{{ line.tax_amount }}</div>{% else %}<span class="print-line-empty">No Tax</span>{% endif %}</td>
+                    <td>{{ line.line_amount if is_po else (line.display_line_amount or line.line_amount) }}</td>
+                </tr>
+                {% else %}<tr><td colspan="5" class="print-line-empty">No lines</td></tr>{% endfor %}
+                <tr class="print-table-total"><td colspan="4"><strong>Subtotal</strong></td><td><strong>{{ subtotal }}</strong></td></tr>
+                <tr class="print-table-total"><td colspan="4"><strong>Tax</strong></td><td><strong>{{ tax }}</strong></td></tr>
+                <tr class="print-table-grand-total"><td colspan="4"><strong>Total Amount</strong></td><td><strong>{{ total }}</strong></td></tr>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <div class="print-summary-section">
+        <div class="print-summary-grid">
+            <div class="print-bank-details">
+                <div class="print-bank-title">{{ 'Supplier Details' if is_po else 'Payment Summary' }}</div>
+                <div class="print-bank-row"><span>Supplier:</span><span>{{ party.supplier_name if party else '-' }}</span></div>
+                {% if party and party.email %}<div class="print-bank-row"><span>Email:</span><span>{{ party.email }}</span></div>{% endif %}
+                {% if party and party.phone %}<div class="print-bank-row"><span>Phone:</span><span>{{ party.phone }}</span></div>{% endif %}
+            </div>
+            <div class="print-summary-right"><div class="print-summary-breakdown">
+                <div class="print-summary-row"><span>Total Amount</span><span>{{ total }}</span></div>
+                {% if not is_po %}<div class="print-summary-row"><span>Amount Paid</span><span>{{ doc.amount_paid if doc.amount_paid else '0.00' }}</span></div><div class="print-summary-row print-summary-row-net"><span>Balance Due</span><span>{{ doc.balance if doc.balance else total }}</span></div>{% endif %}
+            </div></div>
+        </div>
+    </div>
+    <div class="print-footer"><div class="print-footer-copy">Dotmac Technologies - Finance document. Generated from Dotmac ERP.</div></div>
+</div>
+
+<style>
+.invoice-print-sheet{display:none}
+@media print{
+ .print\:hidden{display:none!important}.invoice-screen-view{display:none!important}.invoice-print-sheet{display:block!important;padding-bottom:32mm}
+ body{font-family:'Helvetica Neue',Arial,sans-serif!important;font-size:10pt;line-height:1.4;color:#1e293b!important;background:#fff!important}
+ @page{size:A4;margin:1.5cm}.print\:break-inside-avoid{break-inside:avoid}.invoice-print-sheet *{box-sizing:border-box}
+ .print-sheet-header{display:flex;justify-content:space-between;align-items:flex-start;padding-bottom:15px;border-bottom:2px solid var(--brand-primary,#0d9488);margin-bottom:20px}.print-company-info{flex:1}.print-company-logo{max-height:44px;max-width:180px;margin-bottom:6px;object-fit:contain;display:block}.print-company-name{font-size:16pt;font-weight:700;color:var(--brand-primary,#0d9488);margin-bottom:4px}.print-company-address{font-size:9pt;color:#64748b}.print-document-info{text-align:right}.print-document-title{font-size:14pt;font-weight:700;color:#1e293b;text-transform:uppercase;letter-spacing:1px}.print-document-number{font-size:11pt;color:var(--brand-primary,#0d9488);font-weight:600;margin-top:4px}.print-document-period{font-size:9pt;color:#64748b;margin-top:4px}
+ .print-party-section{display:flex;justify-content:space-between;gap:20px;background:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;padding:15px;margin-bottom:20px}.print-party-details{flex:1}.print-party-name{font-size:12pt;font-weight:700;color:#1e293b;margin-bottom:4px}.print-party-meta{font-size:9pt;color:#64748b}.print-party-meta span{display:inline-block;margin-right:15px;margin-bottom:4px}.print-party-address,.print-purpose{font-size:9pt;color:#475569;margin-top:8px;white-space:pre-wrap}.print-balance-box{min-width:180px;text-align:right}.print-balance-label{font-size:8pt;color:#64748b;text-transform:uppercase;letter-spacing:.5px}.print-balance-value{font-size:18pt;font-weight:700;color:#1e293b;font-family:'Courier New',monospace}
+ .print-table-section{margin-bottom:20px}.print-table-title{font-size:10pt;font-weight:700;text-transform:uppercase;letter-spacing:.5px;padding:8px 12px;border-radius:4px 4px 0 0;background:#d1fae5;color:#065f46}.print-lines-table{width:100%;border-collapse:collapse;font-size:9pt}.print-lines-table th{background:#f1f5f9;font-weight:600;text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0}.print-lines-table th:not(:first-child),.print-lines-table td:not(:first-child){text-align:right}.print-lines-table td{padding:8px 12px;border-bottom:1px solid #f1f5f9}.print-lines-table td:last-child,.print-lines-table td:nth-child(2),.print-lines-table td:nth-child(3),.print-lines-table td:nth-child(4){font-family:'Courier New',monospace}.print-line-meta{color:#94a3b8;font-size:8pt;margin-top:2px}.print-line-empty{color:#94a3b8;font-style:italic}.print-table-total{background:#f8fafc;font-weight:700}.print-table-grand-total td{border-top:2px solid #e2e8f0;background:#f8fafc;font-weight:700}
+ .print-summary-section{background:linear-gradient(135deg,var(--brand-primary,#0d9488) 0%,var(--brand-accent,#14b8a6) 100%);color:#fff!important;border-radius:6px;padding:20px;margin-bottom:20px}.print-summary-grid{display:flex;justify-content:space-between;align-items:stretch;gap:28px}.print-bank-details{flex:1}.print-bank-title{font-size:10pt;font-weight:700;margin-bottom:10px;text-transform:uppercase;letter-spacing:.5px}.print-bank-row{display:flex;gap:10px;margin-bottom:6px;font-size:10pt}.print-bank-row span:first-child{min-width:80px;opacity:.9}.print-bank-row span:last-child{font-weight:600}.print-summary-right{min-width:320px;max-width:360px;margin-left:auto}.print-summary-breakdown{width:100%}.print-summary-row{display:flex;justify-content:space-between;margin-bottom:6px;font-size:10pt}.print-summary-row span:last-child{font-family:'Courier New',monospace}.print-summary-row-net{font-size:11pt;font-weight:700;border-top:1px solid rgba(255,255,255,.3);padding-top:8px;margin-top:8px}.print-footer{position:fixed;left:1.5cm;right:1.5cm;bottom:1.5cm;padding-top:15px;border-top:1px solid #e2e8f0;text-align:left;padding-left:18px;background:#fff}.print-footer-copy{font-size:8pt;color:#64748b;width:100%;line-height:1.45}
+}
+</style>
+
