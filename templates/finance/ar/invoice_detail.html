@@ -653,7 +653,7 @@
     {% if invoice.notes or invoice.internal_notes %}
     <div class="grid gap-6 lg:grid-cols-2 print:grid-cols-1">
         {% if invoice.notes %}
-        <div class="card">
+        <div class="card p-6">
             <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {{ icon_svg("chat", "h-4 w-4") }}
                 Customer Notes
@@ -662,7 +662,7 @@
         </div>
         {% endif %}
         {% if invoice.internal_notes %}
-        <div class="card print:hidden">
+        <div class="card p-6 print:hidden">
             <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                 {{ icon_svg("lock-closed", "h-4 w-4") }}
                 Internal Notes
@@ -722,69 +722,70 @@
         {% include "finance/partials/_attachments.html" %}
     </div>
 
-    {# Audit Trail - Collapsible #}
-    {% if invoice.created_at or invoice.updated_at or invoice.posted_at %}
-    <div class="card print:hidden" x-data="{ expanded: false }">
-        <button type="button"
-                @click="expanded = !expanded"
-                class="flex w-full items-center justify-between text-left">
-            <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                {{ icon_svg("clock", "h-4 w-4") }}
-                Audit Trail
-            </h3>
-            <svg class="h-5 w-5 text-slate-400 transition-transform" :class="{ 'rotate-180': expanded }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
-            </svg>
-        </button>
-        <div x-show="expanded" x-collapse class="mt-4 space-y-2 text-sm">
-            {% if invoice.created_at %}
-            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
-                    {{ icon_svg("plus", "h-3 w-3") }}
-                </span>
-                <span>Created {{ invoice.created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
-            </div>
-            {% endif %}
-            {% if invoice.submitted_at %}
-            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/30">
-                    {{ icon_svg("paper-airplane", "h-3 w-3 text-blue-600 dark:text-blue-400") }}
-                </span>
-                <span>Submitted {{ invoice.submitted_at }}{% if invoice.submitted_by %} by {{ invoice.submitted_by }}{% endif %}</span>
-            </div>
-            {% endif %}
-            {% if invoice.approved_at %}
-            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30">
-                    {{ icon_svg("check", "h-3 w-3 text-emerald-600 dark:text-emerald-400") }}
-                </span>
-                <span>Approved {{ invoice.approved_at }}{% if invoice.approved_by %} by {{ invoice.approved_by }}{% endif %}</span>
-            </div>
-            {% endif %}
-            {% if invoice.posted_at %}
-            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-purple-100 dark:bg-purple-900/30">
-                    {{ icon_svg("document", "h-3 w-3 text-purple-600 dark:text-purple-400") }}
-                </span>
-                <span>Posted {{ invoice.posted_at }}{% if invoice.posted_by %} by {{ invoice.posted_by }}{% endif %}</span>
-            </div>
-            {% endif %}
-            {% if invoice.updated_at and invoice.updated_at != invoice.created_at %}
-            <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
-                <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
-                    {{ icon_svg("edit", "h-3 w-3") }}
-                </span>
-                <span>Last updated {{ invoice.updated_at }}</span>
-            </div>
-            {% endif %}
-        </div>
-    </div>
-    {% endif %}
 </div>
 
 <div class="mt-6">
     {% include "partials/_recent_activity.html" %}
 </div>
+
+{# Audit Trail - Collapsible #}
+{% if invoice.created_at or invoice.updated_at or invoice.posted_at %}
+<div class="card mt-6 print:hidden" x-data="{ expanded: false }">
+    <button type="button"
+            @click="expanded = !expanded"
+            class="flex w-full items-center justify-between text-left">
+        <h3 class="flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+            {{ icon_svg("clock", "h-4 w-4") }}
+            Audit Trail
+        </h3>
+        <svg class="h-5 w-5 text-slate-400 transition-transform" :class="{ 'rotate-180': expanded }" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/>
+        </svg>
+    </button>
+    <div x-show="expanded" x-collapse class="mt-4 space-y-2 text-sm">
+        {% if invoice.created_at %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+                {{ icon_svg("plus", "h-3 w-3") }}
+            </span>
+            <span>Created {{ invoice.created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
+        </div>
+        {% endif %}
+        {% if invoice.submitted_at %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-blue-100 dark:bg-blue-900/30">
+                {{ icon_svg("paper-airplane", "h-3 w-3 text-blue-600 dark:text-blue-400") }}
+            </span>
+            <span>Submitted {{ invoice.submitted_at }}{% if invoice.submitted_by %} by {{ invoice.submitted_by }}{% endif %}</span>
+        </div>
+        {% endif %}
+        {% if invoice.approved_at %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-emerald-100 dark:bg-emerald-900/30">
+                {{ icon_svg("check", "h-3 w-3 text-emerald-600 dark:text-emerald-400") }}
+            </span>
+            <span>Approved {{ invoice.approved_at }}{% if invoice.approved_by %} by {{ invoice.approved_by }}{% endif %}</span>
+        </div>
+        {% endif %}
+        {% if invoice.posted_at %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-purple-100 dark:bg-purple-900/30">
+                {{ icon_svg("document", "h-3 w-3 text-purple-600 dark:text-purple-400") }}
+            </span>
+            <span>Posted {{ invoice.posted_at }}{% if invoice.posted_by %} by {{ invoice.posted_by }}{% endif %}</span>
+        </div>
+        {% endif %}
+        {% if invoice.updated_at and invoice.updated_at != invoice.created_at %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+                {{ icon_svg("edit", "h-3 w-3") }}
+            </span>
+            <span>Last updated {{ invoice.updated_at }}</span>
+        </div>
+        {% endif %}
+    </div>
+</div>
+{% endif %}
 </div>
 
 {# Print Styles #}
