@@ -142,6 +142,16 @@
 {% endif %}
 
 {% if invoice %}
+{% set print_document = invoice %}
+{% set print_document_type = 'supplier_invoice' %}
+{% set print_party = supplier %}
+{% set print_lines = lines %}
+{% set print_logo_url = (org_branding.report_logo_url if org_branding is defined and org_branding and org_branding.report_logo_url else (brand.logo_url if brand is defined and brand and brand.logo_url else '')) %}
+{% set print_org_name = organization.legal_name if organization is defined and organization and organization.legal_name else 'Dotmac Technologies Ltd' %}
+{% set print_org_address = organization.address if organization is defined and organization and organization.address else '' %}
+{% set print_org_phone = organization.phone if organization is defined and organization and organization.phone else '' %}
+{% include "finance/partials/_document_print_sheet.html" %}
+<div class="invoice-screen-view">
 {# Define workflow steps for AP Invoice #}
 {% set workflow_steps = [
     {'key': 'DRAFT', 'label': 'Draft', 'icon': 'edit'},
@@ -870,6 +880,7 @@ document.addEventListener('DOMContentLoaded', function () {
 });
 </script>
 
+</div>
 {% else %}
 {# Invoice not found state #}
 <div class="py-12">
