@@ -171,7 +171,7 @@ def test_filtered_export_passes_applied_filters_without_status_override(monkeypa
     assert query.call_args.args == (db, str(org_id))
 
 
-def test_bank_export_rejects_zero_balance_and_missing_supplier_details(monkeypatch):
+def test_bank_export_rejects_zero_balance_without_status_gate(monkeypatch):
     org_id, bank_id, supplier_id, invoice_id = (uuid4() for _ in range(4))
     invoice = SimpleNamespace(
         invoice_id=invoice_id,
@@ -202,8 +202,44 @@ def test_bank_export_rejects_zero_balance_and_missing_supplier_details(monkeypat
 
     assert exc.value.status_code == 422
     assert any("balance due" in error for error in exc.value.detail["errors"])
-    assert any("supplier bank account" in error for error in exc.value.detail["errors"])
     generated.assert_not_called()
+
+
+def test_missing_supplier_bank_details_leave_blank_cells():
+    org_id, bank_id, supplier_id, invoice_id = (uuid4() for _ in range(4))
+    invoice = SimpleNamespace(
+        invoice_id=invoice_id,
+        supplier_id=supplier_id,
+        invoice_number="AP-005",
+        due_date=date(2026, 12, 22),
+        balance_due=Decimal("40.00"),
+        currency_code="NGN",
+    )
+    supplier = SimpleNamespace(
+        supplier_id=supplier_id, supplier_code="SUP-01", bank_details=None
+    )
+    db = MagicMock()
+    db.scalars.side_effect = [
+        _scalar_result(
+            first=SimpleNamespace(account_number="0123456789", currency_code="NGN")
+        ),
+        _scalar_result(rows=[invoice]),
+        _scalar_result(rows=[supplier]),
+    ]
+
+    response = export_module.APInvoiceBankExportService(db, org_id).export(
+        bank_account_id=bank_id, ids=[invoice_id]
+    )
+
+    row = list(load_workbook(BytesIO(response.body), read_only=True).active.values)[1]
+    assert row[0] == "AP-005"
+    assert row[1] in (None, "")
+    assert row[2] == 40
+    assert row[3].date() == date(2026, 12, 22)
+    assert row[4] == "SUP-01"
+    assert row[5] in (None, "")
+    assert row[6] in (None, "")
+    assert row[7] == "0123456789"
 
 
 def test_zenith_workbook_uses_each_items_due_date():

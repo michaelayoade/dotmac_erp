@@ -114,7 +114,7 @@ class BankUploadService:
         Returns bank code as a string, zero-padded to 3 digits.
         """
         code = item.bank_code
-        if not code:
+        if not code and item.bank_name:
             code = self.bank_directory.lookup_bank_code(item.bank_name)
 
         if not code:

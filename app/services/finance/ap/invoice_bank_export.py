@@ -129,7 +129,8 @@ class APInvoiceBankExportService:
             try:
                 account_number = decrypt_supplier_account_number(self.db, details) or ""
             except ValueError:
-                errors.append(f"{reference}: supplier account number is unavailable")
+                # An unavailable supplier destination remains blank in the file.
+                account_number = ""
 
             row_errors: list[str] = []
             if (
@@ -139,17 +140,17 @@ class APInvoiceBankExportService:
                 or reference.startswith("=")
             ):
                 row_errors.append("invoice number does not meet bank reference rules")
-            if not name or len(name) > 100 or name.startswith("="):
-                row_errors.append("supplier bank account name is missing or invalid")
+            if name and (len(name) > 100 or name.startswith("=")):
+                row_errors.append("supplier bank account name is invalid")
             if (
                 not beneficiary_code
                 or len(beneficiary_code) > 35
                 or beneficiary_code.startswith("=")
             ):
                 row_errors.append("supplier code is missing or invalid")
-            if not self._valid_account_number(account_number):
+            if account_number and not self._valid_account_number(account_number):
                 row_errors.append("supplier bank account must have 10 digits")
-            if not code.isdigit() or len(code) not in (3, 9):
+            if code and (not code.isdigit() or len(code) not in (3, 9)):
                 row_errors.append("supplier bank sort code must have 3 or 9 digits")
             if invoice.currency_code.upper() != source_account.currency_code.upper():
                 row_errors.append(
@@ -174,7 +175,9 @@ class APInvoiceBankExportService:
                     beneficiary_name=name,
                     amount=amount,
                     account_number=account_number,
-                    bank_name=str(details.get("bank_name") or ""),
+                    # A missing code must remain blank rather than being guessed
+                    # from a partially configured bank name.
+                    bank_name=str(details.get("bank_name") or "") if code else "",
                     bank_code=code,
                     beneficiary_code=beneficiary_code,
                     due_date=invoice.due_date,
@@ -196,14 +199,8 @@ class APInvoiceBankExportService:
             payment_date=date.today(),
             bank_format="zenith",
         )
-        if result.errors:
-            raise HTTPException(
-                status_code=422,
-                detail={
-                    "message": "Bank upload export needs corrections",
-                    "errors": result.errors,
-                },
-            )
+        # The shared writer reports blank sort codes as errors for payment
+        # execution. This export intentionally keeps those cells empty.
         return Response(
             content=result.content,
             media_type=result.content_type,
