@@ -1,7 +1,8 @@
 """Secure supplier bank-detail handling.
 
 Supplier account numbers are encrypted before persistence. Normal projections
-receive only a masked suffix; decryption is reserved for payment execution.
+receive only a masked suffix; decryption is reserved for authorized bank-file
+generation and payment execution.
 """
 
 from __future__ import annotations

@@ -27,6 +27,6 @@
   "algorithm": "sha256 over a manifest of '<sha256>  <relpath>' lines sorted by path",
   "root": "static",
   "served_at": "/static/",
-  "file_count": 73,
-  "tree_digest": "sha256:811b082af9ba48b9675a8834a66418a972f87323c0394b7fac1dd8427f5e6dbb"
+  "file_count": 75,
+  "tree_digest": "sha256:e4205e43b59e8545a6b9add0066a4b0d6606caa53848523f690f32c3e3e2af52"
 }

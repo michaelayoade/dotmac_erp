@@ -41,6 +41,7 @@ class PaymentItem:
     bank_code: str | None = None  # Beneficiary bank code (if known)
     beneficiary_code: str | None = None  # Internal code (employee ID, supplier code)
     narration: str | None = None  # Payment narration/memo
+    due_date: date | None = None  # Per-row effective date, when applicable
 
 
 @dataclass
@@ -113,7 +114,7 @@ class BankUploadService:
         Returns bank code as a string, zero-padded to 3 digits.
         """
         code = item.bank_code
-        if not code:
+        if not code and item.bank_name:
             code = self.bank_directory.lookup_bank_code(item.bank_name)
 
         if not code:
@@ -254,7 +255,12 @@ class BankUploadService:
             c.number_format = "0.00;[Red]0.00"
 
             # Col 4: Payment date (datetime)
-            c = ws.cell(row=row, column=4, value=payment_datetime)
+            item_datetime = (
+                datetime.combine(item.due_date, datetime.min.time())
+                if item.due_date
+                else payment_datetime
+            )
+            c = ws.cell(row=row, column=4, value=item_datetime)
             c.number_format = "dd/mm/yyyy;@"
 
             # Col 5: Beneficiary code (text, mandatory)
