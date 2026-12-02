@@ -78,4 +78,3 @@ def test_shared_print_sheet_supports_purchase_orders():
     assert "PO-2026-12-0001" in html
     assert "Bsonz-Technology" in html
     assert "print-summary-section" in html
-
