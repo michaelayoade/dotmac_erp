@@ -99,9 +99,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return;
             }
+            const incompleteRows = Number(response.headers.get('X-Incomplete-Bank-Rows') || 0);
             await window.saveResponseAsDownload(response);
             dialog.close();
-            window.exportToast('Bank upload export downloaded', 'success');
+            window.exportToast(
+                incompleteRows
+                    ? `Downloaded. ${incompleteRows} row(s) have blank supplier bank details to complete.`
+                    : 'Bank upload export downloaded',
+                incompleteRows ? 'warning' : 'success'
+            );
         } catch (error) {
             showErrors('Network error. Please try again.');
         } finally {

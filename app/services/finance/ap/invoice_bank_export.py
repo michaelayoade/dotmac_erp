@@ -36,6 +36,7 @@ class APInvoiceBankExportService:
             .where(
                 BankAccount.organization_id == self.organization_id,
                 BankAccount.status == BankAccountStatus.active,
+                BankAccount.bank_name.ilike("%zenith%"),
             )
             .order_by(BankAccount.bank_name, BankAccount.account_name)
         ).all()
@@ -64,6 +65,7 @@ class APInvoiceBankExportService:
                 BankAccount.organization_id == self.organization_id,
                 BankAccount.bank_account_id == bank_account_id,
                 BankAccount.status == BankAccountStatus.active,
+                BankAccount.bank_name.ilike("%zenith%"),
             )
         ).first()
         if source_account is None:
@@ -118,6 +120,8 @@ class APInvoiceBankExportService:
 
         items: list[PaymentItem] = []
         errors: list[str] = []
+        incomplete_bank_rows = 0
+        blank_sort_code_rows = 0
         for invoice in invoices:
             supplier = suppliers.get(invoice.supplier_id)
             details = (supplier.bank_details or {}) if supplier else {}
@@ -132,6 +136,20 @@ class APInvoiceBankExportService:
                 # An unavailable supplier destination remains blank in the file.
                 account_number = ""
 
+            # Supplier records can carry codes from the wider bank directory.
+            # The Zenith template accepts only three or nine digit sort codes.
+            # Keep incompatible destination fields blank for manual correction.
+            if name and (len(name) > 100 or name.startswith("=")):
+                name = ""
+            if account_number and not self._valid_account_number(account_number):
+                account_number = ""
+            if code and (not code.isdigit() or len(code) not in (3, 9)):
+                code = ""
+            if not name or not account_number or not code:
+                incomplete_bank_rows += 1
+            if not code:
+                blank_sort_code_rows += 1
+
             row_errors: list[str] = []
             if (
                 not reference
@@ -140,18 +158,12 @@ class APInvoiceBankExportService:
                 or reference.startswith("=")
             ):
                 row_errors.append("invoice number does not meet bank reference rules")
-            if name and (len(name) > 100 or name.startswith("=")):
-                row_errors.append("supplier bank account name is invalid")
             if (
                 not beneficiary_code
                 or len(beneficiary_code) > 35
                 or beneficiary_code.startswith("=")
             ):
                 row_errors.append("supplier code is missing or invalid")
-            if account_number and not self._valid_account_number(account_number):
-                row_errors.append("supplier bank account must have 10 digits")
-            if code and (not code.isdigit() or len(code) not in (3, 9)):
-                row_errors.append("supplier bank sort code must have 3 or 9 digits")
             if invoice.currency_code.upper() != source_account.currency_code.upper():
                 row_errors.append(
                     "invoice currency differs from debit account currency"
@@ -201,6 +213,12 @@ class APInvoiceBankExportService:
         )
         # The shared writer reports blank sort codes as errors for payment
         # execution. This export intentionally keeps those cells empty.
+        if len(result.errors) != blank_sort_code_rows or any(
+            not error.startswith("Bank code not found for:") for error in result.errors
+        ):
+            raise HTTPException(
+                status_code=500, detail="Unable to generate bank export"
+            )
         return Response(
             content=result.content,
             media_type=result.content_type,
@@ -208,6 +226,7 @@ class APInvoiceBankExportService:
                 "Content-Disposition": f'attachment; filename="ap_invoices_bank_upload_{date.today():%Y%m%d}.xlsx"',
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
+                "X-Incomplete-Bank-Rows": str(incomplete_bank_rows),
             },
         )
 

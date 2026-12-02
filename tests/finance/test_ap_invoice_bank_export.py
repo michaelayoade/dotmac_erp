@@ -6,7 +6,7 @@ from datetime import date
 from decimal import Decimal
 from io import BytesIO
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 import pytest
@@ -240,6 +240,49 @@ def test_missing_supplier_bank_details_leave_blank_cells():
     assert row[5] in (None, "")
     assert row[6] in (None, "")
     assert row[7] == "0123456789"
+    assert response.headers["X-Incomplete-Bank-Rows"] == "1"
+
+
+def test_unsupported_supplier_sort_code_exports_blank_with_warning():
+    org_id, bank_id, supplier_id, invoice_id = (uuid4() for _ in range(4))
+    invoice = SimpleNamespace(
+        invoice_id=invoice_id,
+        supplier_id=supplier_id,
+        invoice_number="AP-006",
+        due_date=date(2026, 12, 22),
+        balance_due=Decimal("40.00"),
+        currency_code="NGN",
+    )
+    supplier = SimpleNamespace(
+        supplier_id=supplier_id,
+        supplier_code="SUP-01",
+        bank_details={
+            "account_name": "Supplier Bank Name",
+            "bank_name": "Moniepoint Microfinance Bank",
+            "bank_code": "090405",
+        },
+    )
+    db = MagicMock()
+    db.scalars.side_effect = [
+        _scalar_result(
+            first=SimpleNamespace(account_number="0123456789", currency_code="NGN")
+        ),
+        _scalar_result(rows=[invoice]),
+        _scalar_result(rows=[supplier]),
+    ]
+    with patch(
+        "app.services.finance.ap.invoice_bank_export.decrypt_supplier_account_number",
+        return_value="0001234567",
+    ):
+        response = export_module.APInvoiceBankExportService(db, org_id).export(
+            bank_account_id=bank_id, ids=[invoice_id]
+        )
+
+    row = list(load_workbook(BytesIO(response.body), read_only=True).active.values)[1]
+    assert row[1] == "Supplier Bank Name"
+    assert row[5] == "0001234567"
+    assert row[6] in (None, "")
+    assert response.headers["X-Incomplete-Bank-Rows"] == "1"
 
 
 def test_zenith_workbook_uses_each_items_due_date():

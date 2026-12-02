@@ -244,15 +244,16 @@
     </div>
     <form id="ap-invoice-bank-export-form" action="/finance/ap/invoices/bank-upload-export" method="post" class="ap-invoice-export-option">
         {{ request.state.csrf_form | safe }}
-        <label for="ap-invoice-debit-account" class="form-label">Debit account</label>
+        <label for="ap-invoice-debit-account" class="form-label">Zenith debit account</label>
         <select id="ap-invoice-debit-account" name="bank_account_id" class="form-select" required>
-            <option value="">Select an account</option>
+            <option value="">Select an active Zenith account</option>
             {% for account in bank_debit_accounts %}
             <option value="{{ account.id }}">{{ account.label }}</option>
             {% endfor %}
         </select>
+        {% if not bank_debit_accounts %}<p class="text-sm text-amber-700 dark:text-amber-300">Add an active Zenith bank account to enable this export.</p>{% endif %}
         <p class="text-sm text-slate-500 dark:text-slate-400">Uses each invoice's number, due date and current balance due, plus the supplier's bank details.</p>
-        <button type="submit" id="ap-invoice-bank-export-submit" class="btn btn-primary">Data upload export</button>
+        <button type="submit" id="ap-invoice-bank-export-submit" class="btn btn-primary" {% if not bank_debit_accounts %}disabled{% endif %}>Data upload export</button>
     </form>
     <form method="dialog" class="ap-invoice-export-cancel">
         <button type="submit" value="cancel" class="btn btn-ghost">Cancel</button>

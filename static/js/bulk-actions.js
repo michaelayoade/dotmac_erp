@@ -129,17 +129,19 @@ function bulkActions(config = {}) {
          * @param {object} options - Additional options
          */
         async performAction(action, endpoint, options = {}) {
-            if (this.selected.length === 0) {
+            const actionIds = options.data?.ids || this.selected;
+            if (actionIds.length === 0) {
                 this.showToast('No items selected', 'warning');
                 return;
             }
 
             if (config.exportChoice && action === 'export' && !options.skipExportChoice) {
+                const selectedIds = [...this.selected];
                 window.dispatchEvent(new CustomEvent('ap-invoice-export:open', {
                     detail: {
-                        ids: [...this.selected],
+                        ids: selectedIds,
                         fullExport: () => this.performAction(action, endpoint, {
-                            data: { format: 'xlsx' },
+                            data: { ids: selectedIds, format: 'xlsx' },
                             skipExportChoice: true,
                         }),
                     },
@@ -164,7 +166,7 @@ function bulkActions(config = {}) {
                         'X-CSRF-Token': this.csrfToken,
                     },
                     body: JSON.stringify({
-                        ids: this.selected,
+                        ids: actionIds,
                         action: action,
                         ...options.data
                     }),
@@ -178,7 +180,7 @@ function bulkActions(config = {}) {
                         const blob = await response.blob();
                         const filename = this.getFilenameFromResponse(response) || `${this.entityName}_export.csv`;
                         this.downloadBlob(blob, filename);
-                        this.showToast(`Exported ${this.selected.length} ${this.entityName}`, 'success');
+                        this.showToast(`Exported ${actionIds.length} ${this.entityName}`, 'success');
                     } else {
                         // Handle JSON response
                         const result = await response.json();
