@@ -60,8 +60,8 @@ FOUNDATION_WORKFLOW_SHA = "55750e104df3dd94b6f9f70bf8c8db53986394c7"
 # below. A tag is deliberately absent: the descriptor refuses mutable
 # references, and a `sha-<short>` tag is one.
 IMAGE_REPOSITORY = "ghcr.io/michaelayoade/dotmac_erp"
-IMAGE_SOURCE_REVISION = "acd80dc19bdaa8e2dfcb38f89c3c8d6fc6699b4c"
-IMAGE_DIGEST = "sha256:75d2368e8d6506b71e42e162318caa8f967900c4aeeeea2efcc0cbd8e488d3e8"
+IMAGE_SOURCE_REVISION = "a68614bb0fd3e4bb7b36c933e26b386854c5acd2"
+IMAGE_DIGEST = "sha256:ebeed61963c68ba216ec3bdffb0eecc6c3e6719f364f093bd80656a6af02f041"
 # SHA-256 of deploy/product-manifest.json at IMAGE_SOURCE_REVISION. This
 # published assembly remains fixed when the next candidate's manifest changes.
 IMAGE_MANIFEST_DIGEST = (
@@ -165,7 +165,7 @@ def test_public_source_revision_is_projected_into_telemetry() -> None:
 
 def test_descriptor_matches_committed_publication_evidence() -> None:
     """Preserve the published digest/source/assembly binding when selecting a release."""
-    evidence_path = REPO_ROOT / "deploy/releases/2026-12-02-acd80dc1.image-release.json"
+    evidence_path = REPO_ROOT / "deploy/releases/2026-12-02-a68614bb.image-release.json"
     raw = evidence_path.read_text(encoding="utf-8")
     evidence = json.loads(raw)
     spec = _load()
