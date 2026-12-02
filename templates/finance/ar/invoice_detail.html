@@ -496,55 +496,59 @@
         </div>
 
         <div class="document-body">
-            {# Bill To Section #}
-            <div class="document-section">
-                <div class="document-section-title">Bill To</div>
-                <div class="document-row">
-                    <span class="document-row-label">Customer</span>
-                    <span class="document-row-value font-semibold">{{ customer.customer_name if customer.customer_name else (invoice.customer_name if invoice.customer_name else '') }}</span>
+            <div class="grid lg:grid-cols-3 lg:gap-6">
+                {# Bill To Section #}
+                <div class="document-section min-w-0 {% if org_tin or invoice.customer_tin %}lg:col-span-2{% else %}lg:col-span-3{% endif %}">
+                    <div class="document-section-title">Bill To</div>
+                    <div class="document-row">
+                        <span class="document-row-label">Customer</span>
+                        <span class="document-row-value min-w-0 break-words text-right font-semibold">{{ customer.customer_name if customer.customer_name else (invoice.customer_name if invoice.customer_name else '') }}</span>
+                    </div>
+                    {% if customer.customer_code %}
+                    <div class="document-row">
+                        <span class="document-row-label">Customer Code</span>
+                        <span class="document-row-value min-w-0 break-words text-right">{{ customer.customer_code }}</span>
+                    </div>
+                    {% endif %}
+                    {% if customer.email %}
+                    <div class="document-row">
+                        <span class="document-row-label">Email</span>
+                        <span class="document-row-value min-w-0 break-all text-right">{{ customer.email }}</span>
+                    </div>
+                    {% endif %}
+                    {% if customer.phone %}
+                    <div class="document-row">
+                        <span class="document-row-label">Phone</span>
+                        <span class="document-row-value min-w-0 break-words text-right">{{ customer.phone }}</span>
+                    </div>
+                    {% endif %}
+                    {% set raw_addr = customer.address | default(invoice.billing_address) %}
+                    {% if raw_addr %}
+                    <div class="document-row">
+                        <span class="document-row-label">Address</span>
+                        <span class="document-row-value min-w-0 break-words text-right">{% if raw_addr is mapping %}{{ [raw_addr.street_1, raw_addr.street_2, raw_addr.city, raw_addr.zip_code] | select | join(', ') }}{% else %}{{ raw_addr }}{% endif %}</span>
+                    </div>
+                    {% endif %}
                 </div>
-                {% if customer.customer_code %}
-                <div class="document-row">
-                    <span class="document-row-label">Customer Code</span>
-                    <span class="document-row-value">{{ customer.customer_code }}</span>
-                </div>
-                {% endif %}
-                {% if customer.email %}
-                <div class="document-row">
-                    <span class="document-row-label">Email</span>
-                    <span class="document-row-value">{{ customer.email }}</span>
-                </div>
-                {% endif %}
-                {% if customer.phone %}
-                <div class="document-row">
-                    <span class="document-row-label">Phone</span>
-                    <span class="document-row-value">{{ customer.phone }}</span>
-                </div>
-                {% endif %}
-                {% set raw_addr = customer.address | default(invoice.billing_address) %}
-                {% if raw_addr %}
-                <div class="document-row">
-                    <span class="document-row-label">Address</span>
-                    <span class="document-row-value">{% if raw_addr is mapping %}{{ [raw_addr.street_1, raw_addr.street_2, raw_addr.city, raw_addr.zip_code] | select | join(', ') }}{% else %}{{ raw_addr }}{% endif %}</span>
-                </div>
-                {% endif %}
-                {% if invoice.customer_tin %}
-                <div class="document-row">
-                    <span class="document-row-label">TIN</span>
-                    <span class="document-row-value font-mono">{{ invoice.customer_tin }}</span>
-                </div>
-                {% endif %}
-            </div>
 
-            {% if org_tin %}
-            <div class="document-section">
-                <div class="document-section-title">Tax Information</div>
-                <div class="document-row">
-                    <span class="document-row-label">Our TIN</span>
-                    <span class="document-row-value font-mono">{{ org_tin }}</span>
+                {% if org_tin or invoice.customer_tin %}
+                <div class="document-section min-w-0">
+                    <div class="document-section-title">Tax Information</div>
+                    {% if invoice.customer_tin %}
+                    <div class="document-row">
+                        <span class="document-row-label">Customer TIN</span>
+                        <span class="document-row-value min-w-0 break-all text-right font-mono">{{ invoice.customer_tin }}</span>
+                    </div>
+                    {% endif %}
+                    {% if org_tin %}
+                    <div class="document-row">
+                        <span class="document-row-label">Our TIN</span>
+                        <span class="document-row-value min-w-0 break-all text-right font-mono">{{ org_tin }}</span>
+                    </div>
+                    {% endif %}
                 </div>
+                {% endif %}
             </div>
-            {% endif %}
 
             {# Invoice Lines Section #}
             <div class="document-section">
