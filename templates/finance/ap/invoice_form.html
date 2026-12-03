@@ -5,10 +5,11 @@
 
 {% block page_styles %}
 <style>
+    /* Keep this page palette separate from the shared light/dark theme tokens. */
     :root {
-        --ink: #1a1f36;
-        --ink-light: #3d4663;
-        --ink-muted: #6b7194;
+        --page-ink: #1a1f36;
+        --page-ink-light: #3d4663;
+        --page-ink-muted: #6b7194;
         --gold: #d4a853;
         --gold-light: #e8c985;
         --gold-dark: #b8923f;
@@ -28,7 +29,7 @@
         background: var(--cream);
     }
 
-    .dark body { background: var(--ink); }
+    .dark body { background: var(--page-ink); }
 
     /* Grain texture overlay */
     .grain-overlay {
@@ -90,7 +91,7 @@
         font-family: 'DM Sans', system-ui, sans-serif;
         font-weight: 600;
         font-size: 1.25rem;
-        color: var(--ink);
+        color: var(--page-ink);
         letter-spacing: -0.01em;
     }
 
@@ -98,7 +99,7 @@
 
     .section-subtitle {
         font-size: 0.875rem;
-        color: var(--ink-muted);
+        color: var(--page-ink-muted);
         margin-top: 0.25rem;
     }
 
@@ -109,7 +110,7 @@
         display: block;
         font-weight: 500;
         font-size: 0.8125rem;
-        color: var(--ink-light);
+        color: var(--page-ink-light);
         margin-bottom: 0.5rem;
         letter-spacing: 0.02em;
         text-transform: uppercase;
@@ -129,7 +130,7 @@
         border: 1px solid rgba(26, 31, 54, 0.15);
         border-radius: 0.5rem;
         font-size: 0.9375rem;
-        color: var(--ink);
+        color: var(--page-ink);
         background: white;
         transition: all 0.2s ease;
     }
@@ -145,7 +146,7 @@
     }
 
     .form-input::placeholder {
-        color: var(--ink-muted);
+        color: var(--page-ink-muted);
     }
 
     .dark .form-input {
@@ -165,7 +166,7 @@
     }
 
     .dark .form-input::placeholder {
-        color: rgba(255, 255, 255, 0.4);
+        color: rgba(255, 255, 255, 0.65);
     }
 
     .dark input.form-input[type="date"] {
@@ -179,7 +180,7 @@
         border: 1px solid rgba(26, 31, 54, 0.12);
         border-radius: 0.375rem;
         font-size: 0.875rem;
-        color: var(--ink);
+        color: var(--page-ink);
         background: white;
         transition: all 0.15s ease;
     }
@@ -230,11 +231,11 @@
     /* Help text */
     .form-help {
         font-size: 0.75rem;
-        color: var(--ink-muted);
+        color: var(--page-ink-muted);
         margin-top: 0.375rem;
     }
 
-    .dark .form-help { color: rgba(255, 255, 255, 0.4); }
+    .dark .form-help { color: rgba(255, 255, 255, 0.65); }
 
     /* Lines table */
     .lines-table {
@@ -250,7 +251,7 @@
         font-weight: 600;
         letter-spacing: 0.05em;
         text-transform: uppercase;
-        color: var(--ink-muted);
+        color: var(--page-ink-muted);
         border-bottom: 2px solid rgba(26, 31, 54, 0.08);
     }
 
@@ -310,7 +311,7 @@
         border-radius: 0.375rem;
         font-size: 0.875rem;
         font-weight: 600;
-        color: var(--ink);
+        color: var(--page-ink);
         text-align: right;
         font-variant-numeric: tabular-nums;
     }
@@ -340,14 +341,14 @@
 
     .total-label {
         font-size: 0.875rem;
-        color: var(--ink-muted);
+        color: var(--page-ink-muted);
     }
 
     .dark .total-label { color: rgba(255, 255, 255, 0.6); }
 
     .total-value {
         font-weight: 600;
-        color: var(--ink);
+        color: var(--page-ink);
         font-variant-numeric: tabular-nums;
     }
 
@@ -367,7 +368,7 @@
         font-family: 'DM Sans', system-ui, sans-serif;
         font-weight: 600;
         font-size: 1rem;
-        color: var(--ink);
+        color: var(--page-ink);
     }
 
     .dark .total-final .total-label { color: white; }
@@ -411,7 +412,7 @@
         gap: 0.5rem;
         padding: 0.75rem 1.5rem;
         background: white;
-        color: var(--ink-light);
+        color: var(--page-ink-light);
         font-weight: 500;
         font-size: 0.875rem;
         border-radius: 0.5rem;
@@ -421,8 +422,8 @@
     }
 
     .btn-secondary:hover {
-        border-color: var(--ink-muted);
-        color: var(--ink);
+        border-color: var(--page-ink-muted);
+        color: var(--page-ink);
     }
 
     .dark .btn-secondary {
@@ -463,12 +464,12 @@
 
     .dark .btn-outline:hover {
         background: var(--teal-light);
-        color: var(--ink);
+        color: var(--page-ink);
     }
 
     .btn-ghost-danger {
         padding: 0.375rem;
-        color: var(--ink-muted);
+        color: var(--page-ink-muted);
         border-radius: 0.375rem;
         cursor: pointer;
         transition: all 0.15s ease;

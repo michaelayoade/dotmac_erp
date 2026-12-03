@@ -51,7 +51,7 @@
         background: var(--parchment-dark);
         color: var(--ink-muted);
     }
-    .badge-draft .badge-dot { background: var(--ink-faint); }
+    .badge-draft .badge-dot { background: var(--ink-muted); }
 
     .badge-pending {
         background: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
