@@ -174,7 +174,12 @@ def get_completed_export_for_download(
         "PDF": "application/pdf",
         "XLSX": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     }.get(fmt, "text/csv")
-    filename = f"{config['filename_prefix']}_{instance.instance_id}.{suffix}"
+    prefix = (
+        "ap_invoice_data_export"
+        if code == "AP_INVOICES" and (instance.parameters_used or {}).get("data_upload")
+        else config["filename_prefix"]
+    )
+    filename = f"{prefix}_{instance.instance_id}.{suffix}"
     output_path = instance.output_file_path
 
     if not output_path.startswith("s3://"):
@@ -224,12 +229,17 @@ def get_export_status(
     if instance.status == ReportStatus.COMPLETED:
         download_url = f"{config['download_base']}/{instance.instance_id}/download"
 
-    return {
+    result = {
         "instance_id": str(instance.instance_id),
         "status": instance.status.value,
         "download_url": download_url,
         "error": instance.error_message,
     }
+    params = instance.parameters_used or {}
+    if code == "AP_INVOICES" and params.get("data_upload"):
+        result["exported_count"] = params.get("exported_count")
+        result["missing_count"] = params.get("missing_count")
+    return result
 
 
 def _check_report_code(

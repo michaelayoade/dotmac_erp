@@ -353,7 +353,13 @@ function pollBackgroundExport(statusUrl, label, attempt) {
         })
         .then(function(data) {
             if (data.status === 'COMPLETED' && data.download_url) {
-                exportToast(label + ' export is ready. Starting download...', 'success');
+                if (data.missing_count > 0) {
+                    exportToast(data.exported_count + ' invoices exported; ' + data.missing_count + ' selected invoices were unavailable.', 'warning');
+                } else if (data.exported_count === 0) {
+                    exportToast('No invoices matched. A header-only spreadsheet is ready.', 'warning');
+                } else {
+                    exportToast(label + ' export is ready. Starting download...', 'success');
+                }
                 startExportDownload(data.download_url);
                 return;
             }
