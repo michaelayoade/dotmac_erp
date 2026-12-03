@@ -410,11 +410,10 @@ def _process_list_export(
                 _build_list_export_response(db, instance, report_code)
             )
             data = _response_body_bytes(response)
-            if report_code == "AP_INVOICES" and (instance.parameters_used or {}).get(
-                "data_upload"
-            ):
+            params = instance.parameters_used or {}
+            if report_code == "AP_INVOICES" and params.get("data_upload"):
                 instance.parameters_used = {
-                    **instance.parameters_used,
+                    **params,
                     "exported_count": int(response.headers["X-Exported-Invoices"]),
                     "missing_count": int(response.headers["X-Missing-Invoices"]),
                 }
