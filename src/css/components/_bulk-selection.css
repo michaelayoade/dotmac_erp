@@ -49,7 +49,10 @@
         background: white;
         border-radius: 1px;
     }
-    .bulk-checkbox:focus { outline: none; box-shadow: 0 0 0 3px rgba(13, 148, 136, 0.2); }
+    .bulk-checkbox:focus-visible {
+        outline: var(--ring-width) solid var(--ring-color);
+        outline-offset: var(--ring-offset);
+    }
 
     /* Higher specificity for selected row highlights */
     .table tbody tr.bulk-selected,

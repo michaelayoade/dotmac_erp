@@ -894,7 +894,7 @@ document.addEventListener('DOMContentLoaded', function() {
 .coin-button:hover {
     transform: translateY(-1px);
     box-shadow: 0 10px 24px rgba(245, 158, 11, 0.2);
-    border-color: #c4b5fd;
+    border-color: #6d28d9;
 }
 
 .coin-particle {
@@ -915,13 +915,21 @@ document.addEventListener('DOMContentLoaded', function() {
 }
 
 .coin-button:focus-visible {
-    outline: 2px solid rgba(245, 158, 11, 0.6);
+    outline: 2px solid #92400e;
     outline-offset: 2px;
 }
 
 .dark .coin-button {
     color: #ffffff;
     border-color: rgba(255, 255, 255, 0.9);
+}
+
+.dark .coin-button:hover {
+    border-color: #c4b5fd;
+}
+
+.dark .coin-button:focus-visible {
+    outline-color: #fbbf24;
 }
 </style>
 {% endblock %}
