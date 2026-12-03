@@ -1,12 +1,11 @@
-"""Request for a read-only AP invoice bank upload export."""
+"""Request for a read-only AP invoice data export."""
 
 from uuid import UUID
 
 from pydantic import BaseModel
 
 
-class APInvoiceBankExportRequest(BaseModel):
-    bank_account_id: UUID
+class APInvoiceDataExportRequest(BaseModel):
     ids: list[UUID] | None = None
     search: str = ""
     status: str = ""

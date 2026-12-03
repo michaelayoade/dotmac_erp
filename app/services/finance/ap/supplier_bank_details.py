@@ -1,8 +1,8 @@
 """Secure supplier bank-detail handling.
 
 Supplier account numbers are encrypted before persistence. Normal projections
-receive only a masked suffix; decryption is reserved for authorized bank-file
-generation and payment execution.
+receive only a masked suffix. Invoice data exports also include full account
+numbers for users with AP invoice read access.
 """
 
 from __future__ import annotations
@@ -128,7 +128,7 @@ def decrypt_supplier_account_number(
     db: Session,
     bank_details: Mapping[str, Any] | None,
 ) -> str | None:
-    """Return the payment-only account number from encrypted or legacy storage."""
+    """Return the account number for authorized exports or payment execution."""
     if not bank_details:
         return None
     encrypted = bank_details.get("account_number_encrypted")

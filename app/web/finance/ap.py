@@ -27,7 +27,7 @@ from fastapi.responses import (
 from sqlalchemy.orm import Session
 
 from app.services.finance.ap.invoice_bulk import get_ap_invoice_bulk_service
-from app.schemas.finance.ap_invoice_bank_export import APInvoiceBankExportRequest
+from app.schemas.finance.ap_invoice_data_export import APInvoiceDataExportRequest
 from app.services.finance.ap.web import ap_web_service
 from app.services.finance.rpt.async_exports import (
     INLINE_INVOICE_EXPORT_ROW_THRESHOLD,
@@ -414,17 +414,15 @@ async def export_all_ap_invoices(
     )
 
 
-@router.post(
-    "/invoices/bank-upload-export",
-    dependencies=[Depends(require_web_permission("ap:payment_batches:export"))],
-)
-def export_ap_invoice_bank_upload(
-    payload: APInvoiceBankExportRequest,
+@router.post("/invoices/bank-upload-export", include_in_schema=False)
+@router.post("/invoices/data-upload-export")
+def export_ap_invoice_data_upload(
+    payload: APInvoiceDataExportRequest,
     auth: WebAuthContext = Depends(require_web_permission("ap:invoices:read")),
     db: Session = Depends(get_db_for_org),
 ) -> Response:
-    """Download a bank upload file for filtered or selected invoices."""
-    return ap_web_service.export_invoice_bank_upload_response(auth, db, payload)
+    """Download a data spreadsheet for filtered or selected invoices."""
+    return ap_web_service.export_invoice_data_upload_response(auth, db, payload)
 
 
 @router.post("/invoices/export")
@@ -497,8 +495,20 @@ def download_ap_invoices_export(
         report_code="AP_INVOICES",
     )
     if hasattr(body, "__fspath__"):
-        return FileResponse(body, filename=filename, media_type=media_type)
-    headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
+        return FileResponse(
+            body,
+            filename=filename,
+            media_type=media_type,
+            headers={
+                "Cache-Control": "private, no-store",
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+    }
     if content_length is not None:
         headers["Content-Length"] = str(content_length)
     return StreamingResponse(body, media_type=media_type, headers=headers)

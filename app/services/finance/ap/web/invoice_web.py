@@ -36,7 +36,7 @@ from app.models.finance.ap.supplier_invoice import (
 )
 from app.models.finance.ap.supplier_invoice_line import SupplierInvoiceLine
 from app.models.finance.ap.supplier_invoice_line_tax import SupplierInvoiceLineTax
-from app.schemas.finance.ap_invoice_bank_export import APInvoiceBankExportRequest
+from app.schemas.finance.ap_invoice_data_export import APInvoiceDataExportRequest
 from app.models.finance.ap.supplier_payment import SupplierPayment
 from app.models.finance.common.attachment import AttachmentCategory
 from app.models.finance.gl.account import Account
@@ -903,45 +903,67 @@ class InvoiceWebService:
                 sort_dir=sort_dir,
             )
         )
-        if auth.has_permission("ap:payment_batches:export"):
-            from app.services.finance.ap.invoice_bank_export import (
-                APInvoiceBankExportService,
-            )
-
-            context["bank_debit_accounts"] = APInvoiceBankExportService(
-                db, auth.organization_id
-            ).list_debit_accounts()
         return templates.TemplateResponse(request, "finance/ap/invoices.html", context)
 
     @staticmethod
-    def export_invoice_bank_upload_response(
+    def export_invoice_data_upload_response(
         auth: WebAuthContext,
         db: Session,
-        payload: APInvoiceBankExportRequest,
+        payload: APInvoiceDataExportRequest,
     ) -> Response:
-        """Download a bank template populated from AP invoices."""
-        from app.services.finance.ap.invoice_bank_export import (
-            APInvoiceBankExportService,
-            InvoiceBankExportError,
+        """Download a data spreadsheet populated from AP invoices."""
+        from app.services.finance.ap.invoice_query import build_invoice_query
+        from app.services.finance.ap.invoice_data_export import (
+            APInvoiceDataExportService,
+        )
+        from app.services.finance.rpt.async_exports import (
+            INLINE_INVOICE_EXPORT_ROW_THRESHOLD,
+            queue_background_export,
         )
 
-        service = APInvoiceBankExportService(db, auth.organization_id)
-        try:
-            export_file = service.export(**payload.model_dump())
-        except InvoiceBankExportError as exc:
-            status_code = {
-                "debit_account_not_found": 404,
-                "invalid_debit_account": 422,
-                "no_selection": 400,
-                "invoice_not_found": 404,
-                "no_invoices": 404,
-                "invalid_rows": 422,
-                "generation_failed": 500,
-            }.get(exc.code, 500)
-            detail = (
-                {"message": str(exc), "errors": exc.errors} if exc.errors else str(exc)
+        selected_ids = (
+            list(dict.fromkeys(payload.ids)) if payload.ids is not None else None
+        )
+        if selected_ids is not None:
+            should_queue = len(selected_ids) > INLINE_INVOICE_EXPORT_ROW_THRESHOLD
+        else:
+            filtered = build_invoice_query(
+                db,
+                str(auth.organization_id),
+                search=payload.search,
+                status=payload.status,
+                supplier_id=payload.supplier_id or None,
+                start_date=payload.start_date,
+                end_date=payload.end_date,
+            ).subquery()
+            count = db.scalar(select(func.count()).select_from(filtered)) or 0
+            should_queue = count > INLINE_INVOICE_EXPORT_ROW_THRESHOLD
+        if should_queue:
+            instance = queue_background_export(
+                db,
+                auth.organization_id,
+                auth.user_id,
+                report_code="AP_INVOICES",
+                parameters={
+                    **payload.model_dump(exclude={"ids"}),
+                    "ids": [str(invoice_id) for invoice_id in selected_ids]
+                    if selected_ids is not None
+                    else None,
+                    "data_upload": True,
+                },
+                output_format="xlsx",
             )
-            raise HTTPException(status_code=status_code, detail=detail) from exc
+            return JSONResponse(
+                {
+                    "message": "Data export is processing. You will be notified when it is ready.",
+                    "instance_id": str(instance.instance_id),
+                    "status_url": f"/finance/ap/invoices/exports/{instance.instance_id}/status",
+                },
+                status_code=202,
+            )
+
+        service = APInvoiceDataExportService(db, auth.organization_id)
+        export_file = service.export(**payload.model_dump())
         return Response(
             content=export_file.content,
             media_type=export_file.content_type,
@@ -949,7 +971,8 @@ class InvoiceWebService:
                 "Content-Disposition": f'attachment; filename="{export_file.filename}"',
                 "Cache-Control": "private, no-store",
                 "X-Content-Type-Options": "nosniff",
-                "X-Incomplete-Bank-Rows": str(export_file.incomplete_bank_rows),
+                "X-Exported-Invoices": str(export_file.exported_count),
+                "X-Missing-Invoices": str(export_file.missing_count),
             },
         )
 

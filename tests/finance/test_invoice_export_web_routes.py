@@ -14,12 +14,16 @@ pytest.importorskip("dotmac_files")
 pytest.importorskip("dotmac_kernel")
 
 from app.services.finance.ap import invoice_bulk as ap_bulk  # noqa: E402
+from app.services.finance.ap import invoice_data_export  # noqa: E402
 from app.services.finance.ap.web import ap_web_service  # noqa: E402
+from app.schemas.finance.ap_invoice_data_export import APInvoiceDataExportRequest  # noqa: E402
 from app.services.finance.ar import invoice_bulk as ar_bulk  # noqa: E402
 from app.services.finance.ar.web import ar_web_service  # noqa: E402
 from app.services.finance.rpt.report_instance import ReportInstanceService  # noqa: E402
+from app.services.finance.rpt import async_exports  # noqa: E402
 from app.web.finance import ap as ap_routes  # noqa: E402
 from app.web.finance import ar as ar_routes  # noqa: E402
+from app.tasks import finance as finance_tasks  # noqa: E402
 
 
 @pytest.mark.asyncio
@@ -203,3 +207,100 @@ def test_ap_invoices_can_create_a_queued_report_definition():
     assert definition is not None
     assert definition["report_code"] == "AP_INVOICES"
     assert definition["data_source_type"] == "AP"
+
+
+def test_large_selected_data_export_queues_without_bank_account(monkeypatch):
+    invoice_ids = [uuid4() for _ in range(3001)]
+    queued = MagicMock(return_value=SimpleNamespace(instance_id=uuid4()))
+    monkeypatch.setattr(async_exports, "queue_background_export", queued)
+    auth = SimpleNamespace(organization_id=uuid4(), user_id=uuid4())
+
+    response = ap_web_service.export_invoice_data_upload_response(
+        auth, MagicMock(), APInvoiceDataExportRequest(ids=invoice_ids)
+    )
+
+    assert response.status_code == 202
+    assert queued.call_args.kwargs["report_code"] == "AP_INVOICES"
+    assert queued.call_args.kwargs["output_format"] == "xlsx"
+    assert queued.call_args.kwargs["parameters"] == {
+        "search": "",
+        "status": "",
+        "supplier_id": "",
+        "start_date": "",
+        "end_date": "",
+        "ids": [str(invoice_id) for invoice_id in invoice_ids],
+        "data_upload": True,
+    }
+
+
+def test_data_export_route_delegates_to_web_service(monkeypatch):
+    auth = SimpleNamespace(organization_id=uuid4(), user_id=uuid4())
+    db = MagicMock()
+    workbook = Response(
+        b"PK",
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    )
+    export = MagicMock(return_value=workbook)
+    monkeypatch.setattr(ap_web_service, "export_invoice_data_upload_response", export)
+    payload = APInvoiceDataExportRequest(status="PAID")
+
+    response = ap_routes.export_ap_invoice_data_upload(payload, auth, db)
+
+    assert response is workbook
+    export.assert_called_once_with(auth, db, payload)
+
+
+def test_small_filtered_data_export_downloads_without_queue(monkeypatch):
+    auth = SimpleNamespace(organization_id=uuid4(), user_id=uuid4())
+    db = MagicMock()
+    db.scalar.return_value = 1
+    exported = SimpleNamespace(
+        content=b"PK",
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        filename="ap_invoice_data_export.xlsx",
+        exported_count=1,
+        missing_count=0,
+    )
+    export = MagicMock(return_value=exported)
+    queued = MagicMock()
+    monkeypatch.setattr(
+        invoice_data_export.APInvoiceDataExportService, "export", export
+    )
+    monkeypatch.setattr(async_exports, "queue_background_export", queued)
+
+    response = ap_web_service.export_invoice_data_upload_response(
+        auth, db, APInvoiceDataExportRequest(status="PAID")
+    )
+
+    assert response.body == b"PK"
+    assert response.headers["X-Exported-Invoices"] == "1"
+    assert response.headers["X-Missing-Invoices"] == "0"
+    queued.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_queued_data_export_worker_uses_same_spreadsheet(monkeypatch):
+    org_id, invoice_id = uuid4(), uuid4()
+    exported = SimpleNamespace(
+        content=b"PK",
+        content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        exported_count=1,
+        missing_count=0,
+    )
+    export = MagicMock(return_value=exported)
+    monkeypatch.setattr(
+        invoice_data_export.APInvoiceDataExportService, "export", export
+    )
+    instance = SimpleNamespace(
+        organization_id=org_id,
+        parameters_used={"data_upload": True, "ids": [str(invoice_id)]},
+    )
+
+    response = await finance_tasks._build_list_export_response(
+        MagicMock(), instance, "AP_INVOICES"
+    )
+
+    assert response.body == b"PK"
+    assert response.headers["X-Exported-Invoices"] == "1"
+    assert response.headers["X-Missing-Invoices"] == "0"
+    assert export.call_args.kwargs["ids"] == [invoice_id]
