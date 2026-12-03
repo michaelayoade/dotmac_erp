@@ -16,7 +16,7 @@
         width: 18px;
         height: 18px;
         border-radius: var(--radius-sm);
-        border: 2px solid var(--ink-faint);
+        border: 2px solid var(--ink-muted);
         cursor: pointer;
         accent-color: var(--teal);
         transition: all 0.15s ease;

@@ -104,6 +104,6 @@
         font-weight: 700;
         text-transform: uppercase;
         letter-spacing: 0.12em;
-        color: var(--ink-faint);
+        color: var(--ink-muted);
     }
 }

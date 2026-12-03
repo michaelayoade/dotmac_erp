@@ -33,9 +33,10 @@
 
     .btn-primary {
         color: white;
-        background: linear-gradient(135deg, var(--ink) 0%, #2d3450 100%);
+        background: linear-gradient(135deg, #0f172a 0%, #2d3450 100%);
         box-shadow: var(--btn-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.1);
     }
+    .dark .btn-primary { border: 1px solid #64748b; }
     .btn-primary:hover:not(:disabled) {
         transform: translateY(-1px);
         box-shadow: var(--btn-shadow-hover), inset 0 1px 0 rgba(255, 255, 255, 0.1);
@@ -44,7 +45,7 @@
 
     .btn-teal {
         color: white;
-        background: linear-gradient(135deg, var(--teal) 0%, var(--teal-dark) 100%);
+        background: linear-gradient(135deg, #0f766e 0%, #115e59 100%);
         box-shadow: 0 4px 12px rgba(13, 148, 136, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.15);
     }
     .btn-teal:hover:not(:disabled) {
@@ -56,13 +57,13 @@
     /* Gold button - for important CTAs */
     .btn-gold {
         color: white;
-        background: linear-gradient(135deg, var(--gold) 0%, var(--gold-dark) 100%);
+        background: linear-gradient(135deg, #b45309 0%, #92400e 100%);
         box-shadow: 0 4px 12px rgba(217, 119, 6, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.15);
     }
     .btn-gold:hover:not(:disabled) {
         transform: translateY(-1px);
         box-shadow: 0 8px 20px rgba(217, 119, 6, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.15);
-        filter: brightness(1.1);
+        filter: brightness(1.05);
     }
 
     .btn-secondary {
@@ -79,7 +80,7 @@
 
     .btn-success {
         color: white;
-        background: linear-gradient(135deg, #059669 0%, #047857 100%);
+        background: linear-gradient(135deg, #047857 0%, #065f46 100%);
         box-shadow: 0 4px 12px rgba(5, 150, 105, 0.3), inset 0 1px 0 rgba(255, 255, 255, 0.15);
     }
     .btn-success:hover:not(:disabled) {

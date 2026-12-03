@@ -38,7 +38,7 @@
         color: var(--ink);
         border-bottom: 1px solid var(--card-border);
     }
-    .command-palette-input::placeholder { color: var(--ink-faint); }
+    .command-palette-input::placeholder { color: var(--ink-muted); }
     .command-palette-results { max-height: 400px; overflow-y: auto; padding: var(--spacing-sm); }
     .command-palette-item {
         display: flex;

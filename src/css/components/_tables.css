@@ -120,7 +120,7 @@
     .table-action-btn {
         padding: var(--spacing-md);
         border-radius: var(--radius-md);
-        color: var(--ink-faint);
+        color: var(--ink-muted);
         transition: all 0.2s ease;
     }
     .table-action-btn:hover { color: var(--ink); background: var(--parchment-dark); }
