@@ -18,6 +18,7 @@ from typing import Any
 from uuid import UUID
 
 from celery import shared_task
+from fastapi.responses import Response
 from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.exc import OperationalError
@@ -317,6 +318,31 @@ async def _build_list_export_response(
         )
 
     if report_code == "AP_INVOICES":
+        if params.get("data_upload"):
+            from app.services.finance.ap.invoice_data_export import (
+                APInvoiceDataExportService,
+            )
+
+            export_file = APInvoiceDataExportService(
+                db, instance.organization_id
+            ).export(
+                ids=[UUID(value) for value in params["ids"]]
+                if params.get("ids") is not None
+                else None,
+                search=search,
+                status=status,
+                supplier_id=str(params.get("supplier_id") or ""),
+                start_date=start_date,
+                end_date=end_date,
+            )
+            return Response(
+                content=export_file.content,
+                media_type=export_file.content_type,
+                headers={
+                    "X-Exported-Invoices": str(export_file.exported_count),
+                    "X-Missing-Invoices": str(export_file.missing_count),
+                },
+            )
         from app.services.finance.ap.invoice_bulk import get_ap_invoice_bulk_service
 
         ap_invoice_service = get_ap_invoice_bulk_service(
@@ -384,6 +410,13 @@ def _process_list_export(
                 _build_list_export_response(db, instance, report_code)
             )
             data = _response_body_bytes(response)
+            params = instance.parameters_used or {}
+            if report_code == "AP_INVOICES" and params.get("data_upload"):
+                instance.parameters_used = {
+                    **params,
+                    "exported_count": int(response.headers["X-Exported-Invoices"]),
+                    "missing_count": int(response.headers["X-Missing-Invoices"]),
+                }
             extension = "xlsx" if instance.output_format.upper() == "XLSX" else "csv"
             media_type = (
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

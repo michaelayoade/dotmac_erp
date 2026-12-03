@@ -1,12 +1,12 @@
-/* AP invoice export chooser. The bank option only downloads a file. */
+/* AP invoice export chooser. Both options only download files. */
 document.addEventListener('DOMContentLoaded', () => {
     const dialog = document.getElementById('ap-invoice-export-dialog');
     const trigger = document.getElementById('ap-invoice-export-open');
     if (!dialog || !trigger) return;
 
-    const form = document.getElementById('ap-invoice-bank-export-form');
+    const form = document.getElementById('ap-invoice-data-export-form');
     const fullButton = document.getElementById('ap-invoice-full-export');
-    const submitButton = document.getElementById('ap-invoice-bank-export-submit');
+    const submitButton = document.getElementById('ap-invoice-data-export-submit');
     const errorBox = document.getElementById('ap-invoice-export-errors');
     let selectedIds = null;
     let fullExport = null;
@@ -63,9 +63,7 @@ document.addEventListener('DOMContentLoaded', () => {
         event.preventDefault();
         if (!form.reportValidity()) return;
 
-        const payload = {
-            bank_account_id: document.getElementById('ap-invoice-debit-account').value,
-        };
+        const payload = {};
         if (selectedIds !== null) {
             payload.ids = selectedIds;
         } else {
@@ -89,9 +87,9 @@ document.addEventListener('DOMContentLoaded', () => {
             });
             if (!response.ok) {
                 const body = await response.json().catch(() => ({}));
-                const detail = body.detail || 'Bank upload export failed';
+                const detail = body.detail || 'Data upload export failed';
                 if (typeof detail === 'object' && !Array.isArray(detail)) {
-                    showErrors(detail.message || 'Bank upload export failed', detail.errors || []);
+                    showErrors(detail.message || 'Data upload export failed', detail.errors || []);
                 } else if (Array.isArray(detail)) {
                     showErrors('Check the export request', detail.map(error => error.msg || String(error)));
                 } else {
@@ -99,15 +97,27 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
                 return;
             }
-            const incompleteRows = Number(response.headers.get('X-Incomplete-Bank-Rows') || 0);
+            if (response.status === 202) {
+                const queued = await response.json();
+                dialog.close();
+                window.exportToast(queued.message, 'info');
+                window.pollBackgroundExport(queued.status_url, 'Data upload', 0);
+                return;
+            }
+            const exportedCount = Number(response.headers.get('X-Exported-Invoices') || 0);
+            const missingCount = Number(response.headers.get('X-Missing-Invoices') || 0);
             await window.saveResponseAsDownload(response);
             dialog.close();
-            window.exportToast(
-                incompleteRows
-                    ? `Downloaded. ${incompleteRows} row(s) have blank supplier bank details to complete.`
-                    : 'Bank upload export downloaded',
-                incompleteRows ? 'warning' : 'success'
-            );
+            if (missingCount) {
+                window.exportToast(
+                    `${exportedCount} invoices exported; ${missingCount} selected invoices were unavailable.`,
+                    'warning'
+                );
+            } else if (!exportedCount) {
+                window.exportToast('No invoices matched. A header-only spreadsheet was downloaded.', 'warning');
+            } else {
+                window.exportToast('Data upload export downloaded', 'success');
+            }
         } catch (error) {
             showErrors('Network error. Please try again.');
         } finally {
