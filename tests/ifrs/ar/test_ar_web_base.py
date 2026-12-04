@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -145,6 +145,60 @@ def test_invoice_detail_view_overdue_flag(monkeypatch):
     assert view["status"] == "POSTED"
     assert view["is_overdue"] is True
     assert view["balance_due"] == Decimal("110")
+
+
+def test_invoice_detail_view_keeps_same_day_audit_events(monkeypatch):
+    monkeypatch.setattr(
+        ar_base,
+        "format_currency",
+        lambda amount, currency=None: f"{amount}:{currency}",
+    )
+    created_at = datetime(2026, 12, 1, 9, 0, tzinfo=timezone.utc)
+    updated_at = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    submitted_at = datetime(2026, 12, 1, 11, 0, tzinfo=timezone.utc)
+    approved_at = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+    posted_at = datetime(2026, 12, 1, 13, 0, tzinfo=timezone.utc)
+    invoice = invoice_stub(
+        invoice_id=uuid4(),
+        invoice_number="INV-002",
+        invoice_type=SimpleNamespace(value="STANDARD"),
+        customer_id=uuid4(),
+        invoice_date=created_at.date(),
+        due_date=created_at.date() + timedelta(days=30),
+        currency_code="NGN",
+        subtotal=Decimal("100"),
+        tax_amount=Decimal("0"),
+        total_amount=Decimal("100"),
+        amount_paid=Decimal("0"),
+        status=InvoiceStatus.POSTED,
+        notes=None,
+        internal_notes=None,
+        created_at=created_at,
+        updated_at=updated_at,
+        submitted_at=submitted_at,
+        approved_at=approved_at,
+        posted_at=posted_at,
+        voided_at=None,
+    )
+
+    view = ar_base.invoice_detail_view(invoice, customer=None)
+
+    assert view["was_updated"] is True
+    assert (
+        len(
+            {
+                view[key]
+                for key in (
+                    "audit_created_at",
+                    "updated_at",
+                    "submitted_at",
+                    "approved_at",
+                    "posted_at",
+                )
+            }
+        )
+        == 5
+    )
 
 
 def test_receipt_detail_view_has_wht_flag(monkeypatch):

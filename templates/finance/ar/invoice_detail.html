@@ -737,8 +737,8 @@
 </div>
 
 {# Audit Trail - Collapsible #}
-{% if invoice.created_at or invoice.updated_at or invoice.posted_at %}
-<div class="card mt-6 print:hidden" x-data="{ expanded: false }">
+{% if invoice.audit_created_at or invoice.updated_at or invoice.submitted_at or invoice.approved_at or invoice.posted_at or invoice.voided_at or invoice.status %}
+<div class="card mt-6 p-6 print:hidden" x-data="{ expanded: false }">
     <button type="button"
             @click="expanded = !expanded"
             class="flex w-full items-center justify-between text-left">
@@ -751,12 +751,12 @@
         </svg>
     </button>
     <div x-show="expanded" x-collapse class="mt-4 space-y-2 text-sm">
-        {% if invoice.created_at %}
+        {% if invoice.audit_created_at %}
         <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
             <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
                 {{ icon_svg("plus", "h-3 w-3") }}
             </span>
-            <span>Created {{ invoice.created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
+            <span>Created {{ invoice.audit_created_at }}{% if invoice.created_by %} by {{ invoice.created_by }}{% endif %}</span>
         </div>
         {% endif %}
         {% if invoice.submitted_at %}
@@ -783,7 +783,15 @@
             <span>Posted {{ invoice.posted_at }}{% if invoice.posted_by %} by {{ invoice.posted_by }}{% endif %}</span>
         </div>
         {% endif %}
-        {% if invoice.updated_at and invoice.updated_at != invoice.created_at %}
+        {% if invoice.voided_at %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-red-100 dark:bg-red-900/30">
+                {{ icon_svg("ban", "h-3 w-3 text-red-600 dark:text-red-400") }}
+            </span>
+            <span>Voided {{ invoice.voided_at }}</span>
+        </div>
+        {% endif %}
+        {% if invoice.was_updated %}
         <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
             <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
                 {{ icon_svg("edit", "h-3 w-3") }}
@@ -791,6 +799,12 @@
             <span>Last updated {{ invoice.updated_at }}</span>
         </div>
         {% endif %}
+        <div class="flex items-center gap-2 text-slate-600 dark:text-slate-300">
+            <span class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800">
+                {{ icon_svg("information-circle", "h-3 w-3") }}
+            </span>
+            <span>Current status: {{ invoice.status | replace('_', ' ') | title }}</span>
+        </div>
     </div>
 </div>
 {% endif %}
