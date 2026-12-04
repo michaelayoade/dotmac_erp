@@ -36,6 +36,7 @@ from app.services.finance.common import (
     parse_date,
     parse_enum_safe,
 )
+from app.services.formatters import format_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -413,15 +414,26 @@ def invoice_detail_view(invoice: Invoice, customer: Customer | None) -> dict:
         "internal_notes": invoice.internal_notes,
         # Audit trail timestamps
         "created_at": format_date(invoice.created_at) if invoice.created_at else None,
-        "updated_at": format_date(invoice.updated_at) if invoice.updated_at else None,
-        "submitted_at": format_date(invoice.submitted_at)
+        "audit_created_at": format_datetime(invoice.created_at)
+        if invoice.created_at
+        else None,
+        "updated_at": format_datetime(invoice.updated_at)
+        if invoice.updated_at
+        else None,
+        "was_updated": bool(
+            invoice.updated_at and invoice.updated_at != invoice.created_at
+        ),
+        "submitted_at": format_datetime(invoice.submitted_at)
         if getattr(invoice, "submitted_at", None)
         else None,
-        "approved_at": format_date(invoice.approved_at)
+        "approved_at": format_datetime(invoice.approved_at)
         if getattr(invoice, "approved_at", None)
         else None,
-        "posted_at": format_date(invoice.posted_at)
+        "posted_at": format_datetime(invoice.posted_at)
         if getattr(invoice, "posted_at", None)
+        else None,
+        "voided_at": format_datetime(invoice.voided_at)
+        if getattr(invoice, "voided_at", None)
         else None,
     }
 
