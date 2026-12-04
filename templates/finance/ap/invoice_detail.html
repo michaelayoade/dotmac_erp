@@ -226,91 +226,97 @@
                 </div>
             </div>
 
-            {# Invoice Dates Row #}
-            <div class="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-4 sm:grid-cols-4">
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Created</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.created_at | default("-") }}</div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Invoice Date</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.invoice_date }}</div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Received Date</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.received_date | default("-") }}</div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Due Date</div>
-                    <div class="mt-1 font-medium {% if invoice.is_overdue %}text-rose-600 dark:text-rose-400{% else %}text-slate-900 dark:text-white{% endif %}">
-                        {{ invoice.due_date }}
-                        {% if invoice.is_overdue %}
-                        <span class="ml-1 text-xs">(Overdue)</span>
-                        {% endif %}
-                    </div>
-                </div>
-                <div>
-                    <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Currency</div>
-                    <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.currency | default("NGN") }}</div>
-                </div>
-            </div>
-
-            {% if invoice.purpose %}
-            <div class="mt-6 rounded-xl border border-slate-200 bg-slate-50 p-4 dark:border-slate-700 dark:bg-slate-800/50">
-                <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Purpose</div>
-                <div class="mt-2 text-sm text-slate-700 dark:text-slate-200 whitespace-pre-wrap">{{ invoice.purpose }}</div>
-            </div>
-            {% endif %}
         </div>
 
         <div class="document-body">
-            {# Supplier Section #}
-            <div class="document-section">
-                <div class="document-section-title">Supplier</div>
-                <div class="document-row">
-                    <span class="document-row-label">Supplier Name</span>
-                    <span class="document-row-value font-semibold">{{ supplier.supplier_name | default(invoice.supplier_name) }}</span>
+            <div class="grid gap-6 lg:grid-cols-3">
+                {# Supplier takes most of the row. #}
+                <div class="document-section min-w-0 lg:col-span-2">
+                    <div class="document-section-title">Supplier</div>
+                    <div class="document-row">
+                        <span class="document-row-label">Supplier Name</span>
+                        <span class="document-row-value min-w-0 break-words text-right font-semibold">{{ supplier.supplier_name | default(invoice.supplier_name) }}</span>
+                    </div>
+                    {% if supplier.supplier_code %}
+                    <div class="document-row">
+                        <span class="document-row-label">Supplier Code</span>
+                        <span class="document-row-value min-w-0 break-words text-right">{{ supplier.supplier_code }}</span>
+                    </div>
+                    {% endif %}
+                    {% set tin = supplier.tax_id if supplier.tax_id else invoice.supplier_tin %}
+                    {% if tin %}
+                    <div class="document-row">
+                        <span class="document-row-label">TIN</span>
+                        <span class="document-row-value min-w-0 break-all text-right font-mono">{{ tin }}</span>
+                    </div>
+                    {% endif %}
+                    {% if supplier.email %}
+                    <div class="document-row">
+                        <span class="document-row-label">Email</span>
+                        <span class="document-row-value min-w-0 break-all text-right">{{ supplier.email }}</span>
+                    </div>
+                    {% endif %}
+                    {% if supplier.phone %}
+                    <div class="document-row">
+                        <span class="document-row-label">Phone</span>
+                        <span class="document-row-value min-w-0 break-words text-right">{{ supplier.phone }}</span>
+                    </div>
+                    {% endif %}
+                    {% if supplier.address or invoice.supplier_address %}
+                    <div class="document-row">
+                        <span class="document-row-label">Address</span>
+                        <span class="document-row-value min-w-0 break-words text-right">{{ supplier.address | default(invoice.supplier_address) }}</span>
+                    </div>
+                    {% endif %}
                 </div>
-                {% if supplier.supplier_code %}
-                <div class="document-row">
-                    <span class="document-row-label">Supplier Code</span>
-                    <span class="document-row-value">{{ supplier.supplier_code }}</span>
+
+                {# Creation details #}
+                <div class="grid min-w-0 grid-cols-1 content-start gap-4 border-t border-slate-200 pt-6 dark:border-slate-700 sm:grid-cols-2 lg:grid-cols-1 lg:border-l lg:border-t-0 lg:pl-6 lg:pt-0">
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Created</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.created_at | default("-") }}</div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Invoice Date</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.invoice_date }}</div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Received Date</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.received_date | default("-") }}</div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Due Date</div>
+                        <div class="mt-1 font-medium {% if invoice.is_overdue %}text-rose-600 dark:text-rose-400{% else %}text-slate-900 dark:text-white{% endif %}">
+                            {{ invoice.due_date }}
+                            {% if invoice.is_overdue %}
+                            <span class="ml-1 text-xs">(Overdue)</span>
+                            {% endif %}
+                        </div>
+                    </div>
+                    <div>
+                        <div class="text-xs uppercase tracking-wide text-slate-500 dark:text-slate-400">Currency</div>
+                        <div class="mt-1 font-medium text-slate-900 dark:text-white">{{ invoice.currency | default("NGN") }}</div>
+                    </div>
                 </div>
-                {% endif %}
-                {% set tin = supplier.tax_id if supplier.tax_id else invoice.supplier_tin %}
-                {% if tin %}
-                <div class="document-row">
-                    <span class="document-row-label">TIN</span>
-                    <span class="document-row-value font-mono">{{ tin }}</span>
-                </div>
-                {% endif %}
-                {% if supplier.email %}
-                <div class="document-row">
-                    <span class="document-row-label">Email</span>
-                    <span class="document-row-value">{{ supplier.email }}</span>
-                </div>
-                {% endif %}
-                {% if supplier.phone %}
-                <div class="document-row">
-                    <span class="document-row-label">Phone</span>
-                    <span class="document-row-value">{{ supplier.phone }}</span>
-                </div>
-                {% endif %}
-                {% if supplier.address or invoice.supplier_address %}
-                <div class="document-row">
-                    <span class="document-row-label">Address</span>
-                    <span class="document-row-value">{{ supplier.address | default(invoice.supplier_address) }}</span>
-                </div>
-                {% endif %}
             </div>
 
-            {% if org_tin %}
-            <div class="document-section">
-                <div class="document-section-title">Tax Information</div>
-                <div class="document-row">
-                    <span class="document-row-label">Our TIN</span>
-                    <span class="document-row-value font-mono">{{ org_tin }}</span>
+            {% if invoice.purpose or org_tin %}
+            <div class="grid gap-6 {% if invoice.purpose and org_tin %}lg:grid-cols-3{% endif %}">
+                {% if invoice.purpose %}
+                <div class="document-section min-w-0 {% if org_tin %}lg:col-span-2{% endif %}">
+                    <div class="document-section-title">Purpose</div>
+                    <div class="whitespace-pre-wrap break-words text-sm text-slate-700 dark:text-slate-200">{{ invoice.purpose }}</div>
                 </div>
+                {% endif %}
+                {% if org_tin %}
+                <div class="document-section min-w-0">
+                    <div class="document-section-title">Tax Information</div>
+                    <div class="document-row">
+                        <span class="document-row-label">Our TIN</span>
+                        <span class="document-row-value min-w-0 break-all text-right font-mono">{{ org_tin }}</span>
+                    </div>
+                </div>
+                {% endif %}
             </div>
             {% endif %}
 
@@ -650,7 +656,7 @@
 
     {# Audit Trail - Collapsible #}
     {% if invoice.audit_created_at or invoice.submitted_at or invoice.approved_at or invoice.posted_at or invoice.updated_at %}
-    <div class="card print:hidden" x-data="{ expanded: false }">
+    <div class="card p-6 print:hidden" x-data="{ expanded: false }">
         <button type="button"
                 @click="expanded = !expanded"
                 class="flex w-full items-center justify-between text-left">
