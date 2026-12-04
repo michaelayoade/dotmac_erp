@@ -271,7 +271,7 @@
             </div>
 
             <!-- Attachments -->
-            <div class="stagger-in" style="animation-delay: 200ms;">
+            <div>
                 {% set upload_url = "/finance/ap/purchase-orders/" ~ order.po_id ~ "/attachments" %}
                 {% set delete_base_url = "/finance/ap/attachments" %}
                 {% include "finance/partials/_attachments.html" %}
