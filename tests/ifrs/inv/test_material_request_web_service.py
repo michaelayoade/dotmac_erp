@@ -298,6 +298,9 @@ def test_detail_context_explains_pending_stock_shortage(source_system: str) -> N
         warehouse_id=warehouse_id,
         requested_qty=Decimal("1"),
         ordered_qty=Decimal("0"),
+        removed_qty=Decimal("0"),
+        removed_at=None,
+        removed_by_id=None,
         uom="Nos",
         schedule_date=None,
         sequence=1,
@@ -338,6 +341,7 @@ def test_detail_context_explains_pending_stock_shortage(source_system: str) -> N
     assert detail_line["available_qty_value"] == 0.0
     assert detail_line["shortage_qty_value"] == 1.0
     assert detail_line["has_sufficient_stock"] is False
+    assert detail_line["can_remove"] is True
 
 
 @pytest.mark.parametrize(
@@ -379,6 +383,9 @@ def test_detail_context_stock_ready_actions(
         warehouse_id=None,
         requested_qty=Decimal("1"),
         ordered_qty=Decimal("0"),
+        removed_qty=Decimal("0"),
+        removed_at=None,
+        removed_by_id=None,
         uom="Nos",
         schedule_date=None,
         sequence=1,
@@ -419,6 +426,71 @@ def test_detail_context_stock_ready_actions(
     assert detail_line["available_qty_value"] == 2.0
     assert detail_line["shortage_qty_value"] == 0.0
     assert detail_line["has_sufficient_stock"] is True
+    assert detail_line["can_remove"] is False
+
+
+def test_detail_context_keeps_removed_line_visible_as_history() -> None:
+    db = MagicMock()
+    organization_id, request_id, item_id, warehouse_id = (
+        uuid.uuid4() for _ in range(4)
+    )
+    request = SimpleNamespace(
+        request_id=request_id,
+        organization_id=organization_id,
+        request_number="MR-REMOVED",
+        request_type=MaterialRequestType.ISSUE,
+        source_system="erp",
+        status=MaterialRequestStatus.ISSUED,
+        schedule_date=None,
+        default_warehouse_id=None,
+        transfer_to_warehouse_id=None,
+        requested_by_id=None,
+        project_id=None,
+        ticket_id=None,
+        remarks=None,
+        cancel_reason=None,
+        created_at=None,
+        updated_at=None,
+        last_synced_at=None,
+        erpnext_id=None,
+    )
+    line = SimpleNamespace(
+        item_id=uuid.uuid4(),
+        inventory_item_id=item_id,
+        warehouse_id=warehouse_id,
+        requested_qty=Decimal("5"),
+        ordered_qty=Decimal("3"),
+        removed_qty=Decimal("2"),
+        removed_at=None,
+        removed_by_id=None,
+        uom="Nos",
+        schedule_date=None,
+        sequence=1,
+    )
+    item = SimpleNamespace(
+        item_id=item_id, item_code="EDGE-16", item_name="Edge 16", base_uom="Nos"
+    )
+    warehouse = SimpleNamespace(
+        warehouse_id=warehouse_id, warehouse_code="ST", warehouse_name="Stores"
+    )
+    db.scalars.side_effect = [
+        _scalar_first(request),
+        _scalar_all([line]),
+        _scalar_all([item]),
+        _scalar_all([warehouse]),
+    ]
+    db.execute.return_value.all.return_value = [(item_id, warehouse_id, Decimal("0"))]
+    with patch(
+        "app.services.inventory.material_request_web.get_recent_activity_for_record",
+        return_value=[],
+    ):
+        context = MaterialRequestWebService.detail_context(
+            db, str(organization_id), str(request_id)
+        )
+    assert context["material_request_items"] == []
+    assert context["removed_material_request_items"][0]["removed_qty"] == "2.00"
+    assert context["material_request"]["total_pending"] == "0.00"
+    assert context["material_request"]["can_issue_lines"] is False
 
 
 def test_approve_request_allows_stock_ready_pending_issue_request() -> None:
@@ -438,6 +510,7 @@ def test_approve_request_allows_stock_ready_pending_issue_request() -> None:
     line.uom = "Nos"
     line.item_id = line_id
     line.ordered_qty = Decimal("0")
+    line.removed_qty = Decimal("0")
 
     request = MagicMock()
     request.request_id = request_id

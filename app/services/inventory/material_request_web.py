@@ -40,7 +40,7 @@ from app.models.person import Person
 from app.models.support.ticket import Ticket, TicketStatus
 from app.services.common import coerce_uuid
 from app.services.common_filters import build_active_filters
-from app.services.formatters import format_currency as _format_currency
+from app.services.formatters import format_number as _format_number
 from app.services.formatters import format_date as _format_date
 from app.services.formatters import format_datetime as _format_datetime
 from app.services.recent_activity import get_recent_activity_for_record
@@ -64,6 +64,7 @@ class _GroupTotals(TypedDict):
     items: int
     qty: Decimal
     ordered: Decimal
+    removed: Decimal
 
 
 class MaterialRequestWebService:
@@ -185,6 +186,10 @@ class MaterialRequestWebService:
                 if req.items
                 else Decimal("0")
             )
+            total_removed = sum(
+                (item.removed_qty or Decimal("0") for item in req.items),
+                Decimal("0"),
+            )
             # Get warehouse name
             warehouse_name = None
             if req.default_warehouse_id:
@@ -219,8 +224,10 @@ class MaterialRequestWebService:
                     if req.remarks and len(req.remarks) > 100
                     else (req.remarks or "-"),
                     "item_count": len(req.items) if req.items else 0,
-                    "total_qty": _format_currency(total_qty),
-                    "total_ordered": _format_currency(total_ordered),
+                    "total_qty": _format_number(total_qty),
+                    "total_ordered": _format_number(total_ordered),
+                    "total_removed": _format_number(total_removed),
+                    "has_removed_items": total_removed > 0,
                     "created_at": _format_datetime(req.created_at),
                     "warehouse_name": warehouse_name,
                     "transfer_to_warehouse_name": transfer_to_warehouse_name,
@@ -543,6 +550,17 @@ class MaterialRequestWebService:
             )
             .order_by(MaterialRequestItem.sequence.asc())
         ).all()
+        removed_by_ids = {
+            item.removed_by_id for item in request_items if item.removed_by_id
+        }
+        removed_by_names = {}
+        if removed_by_ids:
+            people = db.scalars(
+                select(Person).where(
+                    Person.id.in_(removed_by_ids), Person.organization_id == org_id
+                )
+            ).all()
+            removed_by_names = {person.id: person.name for person in people}
 
         # Get related data for items
         item_ids = [item.inventory_item_id for item in request_items]
@@ -738,8 +756,13 @@ class MaterialRequestWebService:
             if request_items
             else Decimal("0")
         )
+        total_removed = sum(
+            (item.removed_qty or Decimal("0") for item in request_items),
+            Decimal("0"),
+        )
 
         detail_items = []
+        removed_items = []
         stock_blocking_items: list[str] = []
         remaining_display_stock = availability_by_item_warehouse.copy()
         for item in request_items:
@@ -754,11 +777,10 @@ class MaterialRequestWebService:
             ordered_qty = item.ordered_qty or Decimal("0")
             available_qty = Decimal("0")
             if effective_warehouse_id:
-                available_qty = remaining_display_stock.get(
-                    (item.inventory_item_id, effective_warehouse_id),
-                    Decimal("0"),
-                )
-            pending_qty = max(requested_qty - ordered_qty, Decimal("0"))
+                stock_key = (item.inventory_item_id, effective_warehouse_id)
+                available_qty = remaining_display_stock.get(stock_key, Decimal("0"))
+            removed_qty = item.removed_qty or Decimal("0")
+            pending_qty = max(requested_qty - ordered_qty - removed_qty, Decimal("0"))
             suggested_issue_qty = min(pending_qty, max(available_qty, Decimal("0")))
             if getattr(inv_item, "track_serial_numbers", False) is True:
                 suggested_issue_qty = suggested_issue_qty.to_integral_value(
@@ -780,41 +802,57 @@ class MaterialRequestWebService:
             if not has_sufficient_stock:
                 code = inv_item.item_code if inv_item else f"Item #{item.sequence}"
                 stock_blocking_items.append(
-                    f"{code}: {_format_currency(available_qty)} available, "
-                    f"{_format_currency(pending_qty)} outstanding"
+                    f"{code}: {_format_number(available_qty)} available, "
+                    f"{_format_number(pending_qty)} outstanding"
                 )
 
-            detail_items.append(
-                {
-                    "item_id": str(item.item_id),
-                    "item_code": inv_item.item_code if inv_item else "Unknown",
-                    "item_name": inv_item.item_name if inv_item else "Unknown Item",
-                    "warehouse_code": wh.warehouse_code if wh else None,
-                    "warehouse_name": wh.warehouse_name if wh else None,
-                    "requested_qty": _format_currency(requested_qty),
-                    "ordered_qty": _format_currency(ordered_qty),
-                    "ordered_qty_value": float(ordered_qty),
-                    "ordered_qty_raw": str(ordered_qty),
-                    "pending_qty": _format_currency(pending_qty),
-                    "has_pending_qty": pending_qty > 0,
-                    "suggested_issue_qty": str(suggested_issue_qty),
-                    "saved_serials": list(getattr(item, "serial_numbers", None) or []),
-                    "issued_serials": issued_serials_by_line.get(item.item_id, []),
-                    "track_serial_numbers": getattr(
-                        inv_item, "track_serial_numbers", False
-                    )
-                    is True,
-                    "out_of_stock": getattr(item, "out_of_stock", False),
-                    "available_qty": _format_currency(available_qty),
-                    "available_qty_value": float(available_qty),
-                    "shortage_qty": _format_currency(shortage_qty),
-                    "shortage_qty_value": float(shortage_qty),
-                    "has_sufficient_stock": has_sufficient_stock,
-                    "uom": item.uom or (inv_item.base_uom if inv_item else ""),
-                    "schedule_date": _format_date(item.schedule_date),
-                    "sequence": item.sequence,
+            detail_item = {
+                "item_id": str(item.item_id),
+                "item_code": inv_item.item_code if inv_item else "Unknown",
+                "item_name": inv_item.item_name if inv_item else "Unknown Item",
+                "warehouse_code": wh.warehouse_code if wh else None,
+                "warehouse_name": wh.warehouse_name if wh else None,
+                "requested_qty": _format_number(requested_qty),
+                "ordered_qty": _format_number(ordered_qty),
+                "ordered_qty_value": float(ordered_qty),
+                "ordered_qty_raw": str(ordered_qty),
+                "removed_qty": _format_number(removed_qty),
+                "removed_at": _format_datetime(item.removed_at)
+                if item.removed_at
+                else None,
+                "removed_by_name": removed_by_names.get(item.removed_by_id),
+                "pending_qty": _format_number(pending_qty),
+                "has_pending_qty": pending_qty > 0,
+                "suggested_issue_qty": str(suggested_issue_qty),
+                "saved_serials": list(getattr(item, "serial_numbers", None) or []),
+                "issued_serials": issued_serials_by_line.get(item.item_id, []),
+                "track_serial_numbers": getattr(inv_item, "track_serial_numbers", False)
+                is True,
+                "out_of_stock": getattr(item, "out_of_stock", False),
+                "available_qty": _format_number(available_qty),
+                "available_qty_value": float(available_qty),
+                "shortage_qty": _format_number(shortage_qty),
+                "shortage_qty_value": float(shortage_qty),
+                "has_sufficient_stock": has_sufficient_stock,
+                "can_remove": request.request_type == MaterialRequestType.ISSUE
+                and request.status
+                in {
+                    MaterialRequestStatus.SUBMITTED,
+                    MaterialRequestStatus.PENDING_STOCK,
+                    MaterialRequestStatus.PARTIALLY_ISSUED,
                 }
-            )
+                and pending_qty > 0
+                and removed_qty == 0
+                and effective_warehouse_id is not None
+                and available_qty <= 0,
+                "uom": item.uom or (inv_item.base_uom if inv_item else ""),
+                "schedule_date": _format_date(item.schedule_date),
+                "sequence": item.sequence,
+            }
+            if removed_qty > 0:
+                removed_items.append(detail_item)
+            else:
+                detail_items.append(detail_item)
 
         stock_is_sufficient = not stock_blocking_items
         # Fulfillment eligibility is independent of origin and request age.
@@ -839,6 +877,7 @@ class MaterialRequestWebService:
             )
         return {
             "material_request_items": detail_items,
+            "removed_material_request_items": removed_items,
             "material_request": {
                 "request_id": str(request.request_id),
                 "request_number": request.request_number,
@@ -855,9 +894,33 @@ class MaterialRequestWebService:
                 "requested_by_name": requested_by_name,
                 "remarks": request.remarks or "-",
                 "cancel_reason": request.cancel_reason or "",
-                "total_requested_qty": _format_currency(total_qty),
-                "total_ordered_qty": _format_currency(total_ordered),
-                "total_pending": _format_currency(total_qty - total_ordered),
+                "total_requested_qty": _format_number(total_qty),
+                "total_ordered_qty": _format_number(total_ordered),
+                "total_removed_qty": _format_number(total_removed),
+                "has_removed_items": total_removed > 0,
+                "active_requested_qty": _format_number(
+                    sum(
+                        (
+                            item.requested_qty
+                            for item in request_items
+                            if not item.removed_qty
+                        ),
+                        Decimal("0"),
+                    )
+                ),
+                "active_issued_qty": _format_number(
+                    sum(
+                        (
+                            item.ordered_qty
+                            for item in request_items
+                            if not item.removed_qty
+                        ),
+                        Decimal("0"),
+                    )
+                ),
+                "total_pending": _format_number(
+                    max(total_qty - total_ordered - total_removed, Decimal("0"))
+                ),
                 "total_items": len(request_items),
                 "created_at": _format_datetime(request.created_at),
                 "updated_at": _format_datetime(request.updated_at)
@@ -883,7 +946,7 @@ class MaterialRequestWebService:
                     MaterialRequestStatus.PENDING_STOCK,
                     MaterialRequestStatus.PARTIALLY_ISSUED,
                 }
-                and total_qty > total_ordered,
+                and total_qty > total_ordered + total_removed,
                 "approval_blocked_reason": approval_blocked_reason,
                 "stock_required": stock_required,
                 "stock_is_sufficient": stock_is_sufficient,
@@ -949,6 +1012,15 @@ class MaterialRequestWebService:
             ),
             Decimal("0"),
         )
+        total_removed = sum(
+            (
+                sum(
+                    (item.removed_qty or Decimal("0") for item in r.items), Decimal("0")
+                )
+                for r in requests
+            ),
+            Decimal("0"),
+        )
 
         # Calculate pending and completed
         pending_requests = sum(
@@ -985,6 +1057,7 @@ class MaterialRequestWebService:
                         "items": 0,
                         "qty": Decimal("0"),
                         "ordered": Decimal("0"),
+                        "removed": Decimal("0"),
                     }
                 grouped_data[key]["count"] += 1
                 grouped_data[key]["items"] += len(req.items)
@@ -993,6 +1066,9 @@ class MaterialRequestWebService:
                 )
                 grouped_data[key]["ordered"] += sum(
                     item.ordered_qty for item in req.items
+                )
+                grouped_data[key]["removed"] += sum(
+                    item.removed_qty or Decimal("0") for item in req.items
                 )
         elif group_by == "type":
             for req in requests:
@@ -1003,6 +1079,7 @@ class MaterialRequestWebService:
                         "items": 0,
                         "qty": Decimal("0"),
                         "ordered": Decimal("0"),
+                        "removed": Decimal("0"),
                     }
                 grouped_data[key]["count"] += 1
                 grouped_data[key]["items"] += len(req.items)
@@ -1011,6 +1088,9 @@ class MaterialRequestWebService:
                 )
                 grouped_data[key]["ordered"] += sum(
                     item.ordered_qty for item in req.items
+                )
+                grouped_data[key]["removed"] += sum(
+                    item.removed_qty or Decimal("0") for item in req.items
                 )
 
         # Format grouped data for template
@@ -1023,6 +1103,7 @@ class MaterialRequestWebService:
                     "item_count": data["items"],
                     "requested_qty": float(data["qty"]),
                     "ordered_qty": float(data["ordered"]),
+                    "removed_qty": float(data["removed"]),
                 }
             )
 
@@ -1060,6 +1141,7 @@ class MaterialRequestWebService:
                 "total_items": total_items,
                 "total_requested_qty": float(total_qty),
                 "total_ordered_qty": float(total_ordered),
+                "total_removed_qty": float(total_removed),
             },
             "grouped_data": formatted_groups,
             "recent_requests": recent_requests,

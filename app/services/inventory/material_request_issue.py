@@ -95,6 +95,23 @@ def validate_sub_issue_history(
             )
 
 
+def _outstanding(line: MaterialRequestItem) -> Decimal:
+    return max(
+        line.requested_qty
+        - (line.ordered_qty or Decimal("0"))
+        - (getattr(line, "removed_qty", None) or Decimal("0")),
+        Decimal("0"),
+    )
+
+
+def _issue_status(lines: list[MaterialRequestItem]) -> MaterialRequestStatus:
+    return (
+        MaterialRequestStatus.ISSUED
+        if all(_outstanding(line) == 0 for line in lines)
+        else MaterialRequestStatus.PARTIALLY_ISSUED
+    )
+
+
 class MaterialRequestIssueService:
     @staticmethod
     def issue_available(
@@ -144,11 +161,7 @@ class MaterialRequestIssueService:
                 .execution_options(populate_existing=True)
             ).all()
         )
-        pending = {
-            line.item_id: line
-            for line in lines
-            if line.requested_qty > (line.ordered_qty or Decimal("0"))
-        }
+        pending = {line.item_id: line for line in lines if _outstanding(line) > 0}
         if (
             not pending
             or set(quantities) != set(pending)
@@ -180,13 +193,20 @@ class MaterialRequestIssueService:
         for line_id, line in pending.items():
             already_issued = line.ordered_qty or Decimal("0")
             quantity = quantities[line_id]
-            outstanding = line.requested_qty - already_issued
+            outstanding = _outstanding(line)
             if expected_issued[line_id] != already_issued:
                 raise ValueError(
                     "Request lines changed; reload and review the issue quantities"
                 )
             if not quantity.is_finite() or quantity < 0 or quantity > outstanding:
                 raise ValueError(f"Item #{line.sequence}: invalid issue quantity")
+            if (
+                request.source_system == "sub"
+                and quantity != quantity.to_integral_value()
+            ):
+                raise ValueError(
+                    f"Item #{line.sequence}: Self-Care issues require whole units"
+                )
             exponent = quantity.as_tuple().exponent
             if isinstance(exponent, int) and exponent < -6:
                 raise ValueError(
@@ -297,11 +317,116 @@ class MaterialRequestIssueService:
 
         for line_id, line in pending.items():
             line.out_of_stock = line_id in out_of_stock_ids
-        request.status = (
-            MaterialRequestStatus.ISSUED
-            if all(line.ordered_qty >= line.requested_qty for line in lines)
-            else MaterialRequestStatus.PARTIALLY_ISSUED
+        request.status = _issue_status(lines)
+        request.updated_by_id = user_id
+        request.updated_at = now
+        db.flush()
+        if request.source_system == "sub":
+            from app.services.sync.sub.procurement import _ProcurementMixin
+
+            _ProcurementMixin(db)._emit_sub_material_request_status_changed(
+                org_id=organization_id,
+                request=request,
+                old_status=old_status,
+                new_status=request.status,
+                actor_person_id=user_id,
+            )
+        return request
+
+    @staticmethod
+    def remove_out_of_stock(
+        db: Session,
+        organization_id: UUID,
+        user_id: UUID,
+        request_id: UUID,
+        line_id: UUID,
+        expected_issued: Decimal,
+    ) -> MaterialRequest:
+        """Close one zero-stock line's remainder without deleting its history."""
+        request = db.scalars(
+            select(MaterialRequest)
+            .where(
+                MaterialRequest.request_id == request_id,
+                MaterialRequest.organization_id == organization_id,
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).first()
+        if request is None:
+            raise ValueError("Material request not found")
+        if request.request_type != MaterialRequestType.ISSUE or request.status not in {
+            MaterialRequestStatus.SUBMITTED,
+            MaterialRequestStatus.PENDING_STOCK,
+            MaterialRequestStatus.PARTIALLY_ISSUED,
+        }:
+            raise ValueError("Request is not ready for item removal")
+
+        lines = list(
+            db.scalars(
+                select(MaterialRequestItem)
+                .where(
+                    MaterialRequestItem.request_id == request_id,
+                    MaterialRequestItem.organization_id == organization_id,
+                )
+                .order_by(MaterialRequestItem.sequence)
+                .with_for_update()
+                .execution_options(populate_existing=True)
+            ).all()
         )
+        line = next(
+            (candidate for candidate in lines if candidate.item_id == line_id), None
+        )
+        if line is None:
+            raise ValueError("Request item not found")
+        if (line.ordered_qty or Decimal("0")) != expected_issued:
+            raise ValueError("Request item changed; reload and review it")
+        remainder = _outstanding(line)
+        if remainder <= 0 or (getattr(line, "removed_qty", None) or 0) > 0:
+            raise ValueError("Request item has no removable quantity")
+        if request.source_system == "sub":
+            validate_sub_issue_history(db, organization_id, request_id, lines)
+
+        warehouse_id = line.warehouse_id or request.default_warehouse_id
+        if warehouse_id is None:
+            raise ValueError("Request item has no warehouse")
+        locked_items = db.execute(
+            select(Item.item_id)
+            .where(
+                Item.item_id == line.inventory_item_id,
+                Item.organization_id == organization_id,
+            )
+            .with_for_update()
+        ).all()
+        if not locked_items:
+            raise ValueError("Inventory item not found")
+        available = InventoryTransactionService.get_current_balance(
+            db, organization_id, line.inventory_item_id, warehouse_id
+        )
+        for prior in lines:
+            if prior is line:
+                break
+            if (
+                prior.inventory_item_id == line.inventory_item_id
+                and (prior.warehouse_id or request.default_warehouse_id) == warehouse_id
+            ):
+                available -= min(_outstanding(prior), max(available, Decimal("0")))
+        if available > 0:
+            raise ValueError("Stock is now available; reload and issue this item")
+        if sum(
+            (candidate.ordered_qty or Decimal("0")) for candidate in lines
+        ) == 0 and all(
+            candidate is line or _outstanding(candidate) == 0 for candidate in lines
+        ):
+            raise ValueError("Nothing has been issued; cancel the request instead")
+
+        now = datetime.now(timezone.utc)
+        old_status = request.status
+        line.removed_qty = remainder
+        line.removed_at = now
+        line.removed_by_id = user_id
+        line.out_of_stock = True
+        if any((candidate.ordered_qty or Decimal("0")) > 0 for candidate in lines):
+            request.status = _issue_status(lines)
         request.updated_by_id = user_id
         request.updated_at = now
         db.flush()

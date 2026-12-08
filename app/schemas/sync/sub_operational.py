@@ -451,6 +451,7 @@ class SubMaterialRequestItemRead(BaseModel):
     ordered_qty: Decimal
     sequence: int | None = Field(default=None, ge=1)
     out_of_stock: bool = False
+    removed_qty: Decimal | None = Field(default=None, ge=0)
     uom: str | None = None
     serial_numbers: list[str] | None = None
 
@@ -465,7 +466,7 @@ class SubMaterialRequestStatusRead(BaseModel):
     items: list[SubMaterialRequestItemRead] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime | None = None
-    fulfillment_version: Literal[1] | None = None
+    fulfillment_version: Literal[1, 2] | None = None
 
 
 class SubMaterialStatusWebhookLine(BaseModel):
@@ -479,6 +480,7 @@ class SubMaterialStatusWebhookLine(BaseModel):
     requested_qty: Decimal | None = Field(default=None, gt=0, allow_inf_nan=False)
     issued_qty: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
     out_of_stock: bool = False
+    removed_qty: Decimal | None = Field(default=None, ge=0, allow_inf_nan=False)
 
 
 class SubMaterialStatusWebhook(BaseModel):
@@ -493,7 +495,7 @@ class SubMaterialStatusWebhook(BaseModel):
     new_status: str = Field(min_length=1, max_length=40)
     updated_at: datetime | None = None
     items: tuple[SubMaterialStatusWebhookLine, ...] = ()
-    fulfillment_version: Literal[1] | None = None
+    fulfillment_version: Literal[1, 2] | None = None
 
 
 # ============ Expense Claim Sync (Sub → ERP) ============

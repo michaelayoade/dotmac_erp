@@ -133,6 +133,7 @@
                         </td>
                         <td>
                             {{ status_badge(req.status) }}
+                            {% if req.has_removed_items %}<span class="block text-xs text-rose-600 dark:text-rose-400">{{ req.total_removed }} removed</span>{% endif %}
                         </td>
                         <td>
                             <div class="table-actions">

@@ -854,6 +854,51 @@ class OperationsInventoryWebService:
             status_code=303,
         )
 
+    def remove_out_of_stock_material_request_item_response(
+        self,
+        request_id: str,
+        line_id: str,
+        issued_before: str,
+        auth: WebAuthContext,
+        db: Session,
+    ) -> RedirectResponse:
+        """Remove a zero-stock remainder and retain its request history."""
+        from app.services.inventory.material_request_issue import (
+            MaterialRequestIssueService,
+        )
+
+        org_id = auth.organization_id
+        user_id = auth.user_id
+        if org_id is None or user_id is None:
+            raise HTTPException(status_code=401, detail="Authentication required")
+        try:
+            MaterialRequestIssueService.remove_out_of_stock(
+                db,
+                org_id,
+                user_id,
+                UUID(request_id),
+                UUID(line_id),
+                Decimal(issued_before),
+            )
+            db.commit()
+        except (ValueError, InvalidOperation) as exc:
+            db.rollback()
+            return RedirectResponse(
+                f"/inventory/material-requests/{request_id}?error={quote(str(exc))}",
+                status_code=303,
+            )
+        except Exception:
+            db.rollback()
+            logger.exception("Failed removing material request item %s", line_id)
+            return RedirectResponse(
+                f"/inventory/material-requests/{request_id}?error=Unable+to+remove+item",
+                status_code=303,
+            )
+        return RedirectResponse(
+            f"/inventory/material-requests/{request_id}?success=Out-of-stock+item+removed",
+            status_code=303,
+        )
+
     def delete_material_request_response(
         self,
         request_id: str,

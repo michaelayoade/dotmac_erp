@@ -63,6 +63,7 @@
                 <div class="flex items-center gap-3">
                     <h2 class="text-xl font-bold text-slate-900 dark:text-white font-mono">{{ material_request.request_number }}</h2>
                     {{ status_badge(material_request.status) }}
+                    {% if material_request.has_removed_items %}<span class="text-xs text-rose-600 dark:text-rose-400">Includes out-of-stock removals</span>{% endif %}
 
                     {{ status_badge(material_request.request_type) }}
                 </div>
@@ -280,6 +281,15 @@
                             {% elif not item.has_pending_qty %}{{ status_badge('ISSUED', 'sm') }}
                             {% elif item.shortage_qty_value > 0 %}{{ status_badge('INSUFFICIENT STOCK', 'sm') }}
                             {% else %}{{ status_badge('AVAILABLE', 'sm') }}{% endif %}
+                            {% if item.can_remove and auth is defined and auth.has_any_permission(['inv:material_requests:approve', 'inventory:material_requests:approve']) %}
+                            <form method="post" action="/inventory/material-requests/{{ material_request.request_id }}/items/{{ item.item_id }}/remove"
+                                  class="mt-2"
+                                  onsubmit="return confirm('Remove the {{ item.pending_qty }} outstanding units of {{ item.item_name }}? This will keep a record of the removal and cannot be undone.')">
+                                {{ request.state.csrf_form | safe }}
+                                <input type="hidden" name="issued_before" value="{{ item.ordered_qty_raw }}">
+                                <button type="submit" class="btn btn-secondary btn-sm text-rose-600 dark:text-rose-400">Remove</button>
+                            </form>
+                            {% endif %}
                         </td>
                         {% endif %}
                         <td class="text-slate-500">{{ item.uom or '-' }}</td>
@@ -326,8 +336,8 @@
                 <tfoot class="bg-slate-50 dark:bg-slate-800/50">
                     <tr>
                         <td colspan="3" class="font-semibold text-slate-900 dark:text-white">Total</td>
-                        <td class="text-right font-mono font-semibold text-slate-900 dark:text-white">{{ material_request.total_requested_qty }}</td>
-                        <td class="text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">{{ material_request.total_ordered_qty }}</td>
+                        <td class="text-right font-mono font-semibold text-slate-900 dark:text-white">{{ material_request.active_requested_qty }}</td>
+                        <td class="text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">{{ material_request.active_issued_qty }}</td>
                         {% if material_request.request_type == 'ISSUE' %}
                         <td class='text-right font-mono font-semibold'>{{ material_request.total_pending }}</td>
                         {% endif %}
@@ -342,10 +352,36 @@
         </div>
         {% else %}
         <div class="p-8 text-center text-slate-500">
-            No items in this material_request.
+            No active items remain on this material request.
         </div>
         {% endif %}
     </div>
+
+    {% if removed_material_request_items %}
+    <div class="card p-6">
+        <h3 class="font-semibold text-slate-900 dark:text-white mb-3">Removed (out of stock)</h3>
+        <p class="text-sm text-slate-500 dark:text-slate-400 mb-4">These quantities are no longer due. The original request and any stock already issued remain recorded.</p>
+        <div class="table-container">
+            <table class="table">
+                <thead><tr><th scope="col">Item</th><th scope="col" class="text-right">Requested</th><th scope="col" class="text-right">Issued</th><th scope="col" class="text-right">Removed</th><th scope="col">Removed by</th><th scope="col">Removed at</th></tr></thead>
+                <tbody>
+                {% for item in removed_material_request_items %}
+                <tr>
+                    <td><span class="font-mono">{{ item.item_code }}</span><span class="block text-xs text-slate-500">{{ item.item_name }}</span></td>
+                    <td class="text-right font-mono">{{ item.requested_qty }}</td>
+                    <td class="text-right font-mono">{{ item.ordered_qty }}</td>
+                    <td class="text-right font-mono">{{ item.removed_qty }}</td>
+                    <td>{{ item.removed_by_name or '-' }}</td>
+                    <td>{{ item.removed_at or '-' }}</td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </div>
+    {% endif %}
+
+    <p class="text-sm text-slate-600 dark:text-slate-300">Original requested: {{ material_request.total_requested_qty }} · Issued: {{ material_request.total_ordered_qty }} · Removed: {{ material_request.total_removed_qty }} · Outstanding: {{ material_request.total_pending }}</p>
 
     <!-- Actions -->
     <div class="card p-6">

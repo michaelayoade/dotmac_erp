@@ -723,13 +723,20 @@ class _ProcurementMixin(_SubSyncBase):
         """Capture MR line values for issue posting."""
         snapshots: list[dict[str, Any]] = []
         for line in sorted(lines, key=lambda l: l.sequence):
+            outstanding = (
+                line.requested_qty
+                - (line.ordered_qty or Decimal("0"))
+                - (getattr(line, "removed_qty", None) or Decimal("0"))
+            )
+            if outstanding <= 0:
+                continue
             snapshots.append(
                 {
                     "line_id": line.item_id,
                     "sequence": line.sequence,
                     "item_id": line.inventory_item_id,
                     "warehouse_id": line.warehouse_id,
-                    "requested_qty": line.requested_qty,
+                    "requested_qty": outstanding,
                     "uom": line.uom,
                     "serial_numbers": self._material_request_line_serial_numbers(line),
                 }
@@ -1054,6 +1061,10 @@ class _ProcurementMixin(_SubSyncBase):
                     "Material request inventory item is missing from its organization"
                 )
             item_codes[line.inventory_item_id] = item.item_code
+        has_removed_lines = any(
+            (getattr(line, "removed_qty", None) or Decimal("0")) > 0
+            for line in request.items
+        )
         return SubMaterialStatusWebhook(
             source_request_id=UUID(str(request.source_reference)),
             request_id=str(request.request_id),
@@ -1067,6 +1078,9 @@ class _ProcurementMixin(_SubSyncBase):
                     requested_qty=line.requested_qty,
                     issued_qty=line.ordered_qty or Decimal("0"),
                     out_of_stock=bool(getattr(line, "out_of_stock", False)),
+                    removed_qty=(line.removed_qty or Decimal("0"))
+                    if has_removed_lines
+                    else None,
                     serial_numbers=tuple(
                         self._material_request_line_serial_numbers(line)
                     ),
@@ -1074,7 +1088,7 @@ class _ProcurementMixin(_SubSyncBase):
                 for line in sorted(request.items, key=lambda item: item.sequence)
             ),
             updated_at=request.updated_at or request.created_at,
-            fulfillment_version=1,
+            fulfillment_version=2 if has_removed_lines else 1,
         )
 
     def get_material_request_by_source_reference(
@@ -1097,6 +1111,9 @@ class _ProcurementMixin(_SubSyncBase):
         mr = self.db.scalar(stmt)
         if not mr:
             return None
+        has_removed_lines = any(
+            (line.removed_qty or Decimal("0")) > 0 for line in mr.items
+        )
 
         # Resolve item names for the response
         from app.models.inventory.item import Item
@@ -1124,6 +1141,9 @@ class _ProcurementMixin(_SubSyncBase):
                     ordered_qty=line.ordered_qty or Decimal("0"),
                     sequence=line.sequence,
                     out_of_stock=bool(getattr(line, "out_of_stock", False)),
+                    removed_qty=(line.removed_qty or Decimal("0"))
+                    if has_removed_lines
+                    else None,
                     uom=line.uom,
                     serial_numbers=self._material_request_line_serial_numbers(line)
                     or None,
@@ -1132,7 +1152,7 @@ class _ProcurementMixin(_SubSyncBase):
             ],
             created_at=mr.created_at,
             updated_at=mr.updated_at or mr.created_at,
-            fulfillment_version=1,
+            fulfillment_version=2 if has_removed_lines else 1,
         )
 
     def create_purchase_order(

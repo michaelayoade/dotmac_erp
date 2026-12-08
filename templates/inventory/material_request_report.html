@@ -112,7 +112,8 @@
                         <th scope="col" class="text-right">Total Items</th>
                         <th scope="col" class="text-right">Requested Qty</th>
                         <th scope="col" class="text-right">Ordered Qty</th>
-                        <th scope="col" class="text-right">Fulfillment %</th>
+                        <th scope="col" class="text-right">Removed Qty</th>
+                        <th scope="col" class="text-right">Issued / Ordered %</th>
                     </tr>
                 </thead>
                 <tbody>
@@ -155,6 +156,7 @@
                         <td class="text-right font-mono text-slate-900 dark:text-white">{{ row.item_count }}</td>
                         <td class="text-right font-mono text-slate-900 dark:text-white">{{ row.requested_qty }}</td>
                         <td class="text-right font-mono text-emerald-600 dark:text-emerald-400">{{ row.ordered_qty }}</td>
+                        <td class="text-right font-mono text-rose-600 dark:text-rose-400">{{ row.removed_qty }}</td>
                         <td class="text-right">
                             {% set fulfillment = (row.ordered_qty / row.requested_qty * 100) if row.requested_qty > 0 else 0 %}
                             <div class="flex items-center justify-end gap-2">
@@ -174,6 +176,7 @@
                         <td class="text-right font-mono font-semibold text-slate-900 dark:text-white">{{ summary.total_items }}</td>
                         <td class="text-right font-mono font-semibold text-slate-900 dark:text-white">{{ summary.total_requested_qty }}</td>
                         <td class="text-right font-mono font-semibold text-emerald-600 dark:text-emerald-400">{{ summary.total_ordered_qty }}</td>
+                        <td class="text-right font-mono font-semibold text-rose-600 dark:text-rose-400">{{ summary.total_removed_qty }}</td>
                         <td class="text-right">
                             {% set total_fulfillment = (summary.total_ordered_qty / summary.total_requested_qty * 100) if summary.total_requested_qty > 0 else 0 %}
                             <span class="font-mono font-semibold text-amber-600 dark:text-amber-400">{{ "%.1f" | format(total_fulfillment) }}%</span>

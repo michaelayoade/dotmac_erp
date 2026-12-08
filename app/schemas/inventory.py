@@ -451,6 +451,7 @@ class MaterialRequestItemRead(BaseModel):
     warehouse_id: UUID | None = None
     requested_qty: Decimal
     ordered_qty: Decimal
+    removed_qty: Decimal = Decimal("0")
     uom: str | None = None
     schedule_date: date | None = None
 
