@@ -29,6 +29,7 @@ def _fixture(issued: str = "0"):
         warehouse_id=warehouse,
         requested_qty=Decimal("5"),
         ordered_qty=Decimal(issued),
+        removed_qty=Decimal("0"),
         serial_numbers=None,
         out_of_stock=False,
         uom="EA",
@@ -218,3 +219,49 @@ def test_versioned_webhook_preserves_original_quantities_and_serial_selections()
     assert payload.items[0].requested_qty == Decimal("5")
     assert payload.items[0].issued_qty == Decimal("3")
     assert payload.items[0].serial_numbers == ("S1", "S2", "S3", "S4", "S5")
+
+
+def test_removed_selfcare_remainder_emits_version_two_without_issuing_it():
+    db, org, user, request, line = _fixture("3")
+    with (
+        patch(
+            "app.services.inventory.material_request_issue.InventoryTransactionService.get_current_balance",
+            return_value=Decimal("0"),
+        ),
+        patch.object(
+            _ProcurementMixin, "_emit_sub_material_request_status_changed"
+        ) as emit,
+    ):
+        MaterialRequestIssueService.remove_out_of_stock(
+            db, org, user, request.request_id, line.item_id, Decimal("3")
+        )
+    assert request.status == MaterialRequestStatus.ISSUED
+    assert line.ordered_qty == Decimal("3")
+    assert line.removed_qty == Decimal("2")
+    emit.assert_called_once()
+    payload = _ProcurementMixin(db)._build_sub_material_request_status_event_payload(
+        request,
+        old_status=MaterialRequestStatus.PARTIALLY_ISSUED,
+        new_status=MaterialRequestStatus.ISSUED,
+    )
+    assert payload.fulfillment_version == 2
+    assert payload.items[0].removed_qty == Decimal("2")
+    assert payload.items[0].issued_qty == Decimal("3")
+
+
+def test_selfcare_issue_refuses_fractional_quantity():
+    db, org, user, request, line = _fixture()
+    with patch(
+        "app.services.inventory.material_request_issue.InventoryTransactionService.get_current_balance",
+        return_value=Decimal("5"),
+    ):
+        with pytest.raises(ValueError, match="whole units"):
+            MaterialRequestIssueService.issue_available(
+                db,
+                org,
+                user,
+                request.request_id,
+                {line.item_id: Decimal("1.5")},
+                {line.item_id: Decimal("0")},
+                set(),
+            )
