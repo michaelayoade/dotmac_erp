@@ -1649,6 +1649,7 @@ class TestCreateMaterialRequest:
             inventory_item_id=inventory_item_id,
             requested_qty=Decimal("1"),
             ordered_qty=Decimal("0"),
+            removed_qty=Decimal("0"),
             out_of_stock=False,
         )
         service.db.get.return_value = MagicMock(
@@ -1767,6 +1768,7 @@ class TestGetMaterialRequestBySourceReference:
         mock_line.inventory_item_id = item_id
         mock_line.requested_qty = Decimal("10")
         mock_line.ordered_qty = Decimal("0")
+        mock_line.removed_qty = Decimal("0")
         mock_line.uom = "PCS"
         mock_line.sequence = 1
         mock_line.out_of_stock = False
