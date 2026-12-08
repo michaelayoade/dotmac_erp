@@ -820,7 +820,11 @@ class MaterialRequestWebService:
                 "removed_at": _format_datetime(item.removed_at)
                 if item.removed_at
                 else None,
-                "removed_by_name": removed_by_names.get(item.removed_by_id),
+                "removed_by_name": (
+                    removed_by_names.get(item.removed_by_id)
+                    if item.removed_by_id is not None
+                    else None
+                ),
                 "pending_qty": _format_number(pending_qty),
                 "has_pending_qty": pending_qty > 0,
                 "suggested_issue_qty": str(suggested_issue_qty),
