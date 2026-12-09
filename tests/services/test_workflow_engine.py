@@ -7,7 +7,7 @@ rate limiter caps.
 """
 
 import uuid
-from datetime import date
+from datetime import UTC, date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -772,6 +772,21 @@ class TestAssignmentActions:
 
 
 class TestScheduledRules:
+    def test_is_due_with_timezone_aware_last_execution(self):
+        from app.services.finance.automation.scheduled_evaluator import (
+            ScheduledRuleEvaluator,
+        )
+
+        evaluator = ScheduledRuleEvaluator()
+        rule = SimpleNamespace(schedule_config={"interval_minutes": 60})
+        local_time = datetime.now(timezone(timedelta(hours=2)))
+
+        rule.last_executed_at = local_time - timedelta(hours=2)
+        assert evaluator._is_due(rule) is True
+
+        rule.last_executed_at = local_time
+        assert evaluator._is_due(rule) is False
+
     def test_evaluate_due_rules_executes(self):
         from app.services.finance.automation.scheduled_evaluator import (
             ScheduledRuleEvaluator,
@@ -811,6 +826,7 @@ class TestScheduledRules:
         assert result["rules_due"] == 1
         assert result["actions_fired"] == 2
         assert mock_execute.call_count == 2
+        assert rule.last_executed_at.tzinfo is UTC
 
 
 # ---------------------------------------------------------------------------
