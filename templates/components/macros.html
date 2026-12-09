@@ -1563,6 +1563,30 @@ if (typeof window.searchAutosuggest === 'undefined') {
 {% endif %}
 {% endmacro %}
 
+{% macro pagination_without_total(page, has_next, shown_count, search="", filters={}) %}
+{% if shown_count or page > 1 %}
+<div class="border-t border-slate-200 px-6 py-4 dark:border-slate-700">
+  <nav class="flex items-center justify-between gap-4" aria-label="Pagination">
+    {% set query = namespace(params=("&search=" ~ (search|string|urlencode) if search else "")) %}
+    {% for key, val in filters.items() if val %}
+      {% set query.params = query.params ~ "&" ~ (key|string|urlencode) ~ "=" ~ (val|string|urlencode) %}
+    {% endfor %}
+    {% if page > 1 %}
+    <a href="?page={{ page - 1 }}{{ query.params }}" rel="prev" class="btn btn-secondary" aria-label="Previous page">Previous</a>
+    {% else %}
+    <span></span>
+    {% endif %}
+    <span class="text-sm text-slate-600 dark:text-slate-300" aria-current="page">Page {{ page }}</span>
+    {% if has_next %}
+    <a href="?page={{ page + 1 }}{{ query.params }}" rel="next" class="btn btn-secondary" aria-label="Next page">Next</a>
+    {% else %}
+    <span></span>
+    {% endif %}
+  </nav>
+</div>
+{% endif %}
+{% endmacro %}
+
 
 {# ============================================
    DATA TABLE WRAPPER

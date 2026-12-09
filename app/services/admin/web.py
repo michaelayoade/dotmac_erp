@@ -4875,18 +4875,17 @@ class AdminWebService:
                 )
             )
 
-        total_count = (
-            db.scalar(select(func.count(AuditLog.audit_id)).where(*conditions)) or 0
-        )
-        logs = list(
+        page_rows = list(
             db.scalars(
                 select(AuditLog)
                 .where(*conditions)
-                .order_by(AuditLog.occurred_at.desc())
-                .limit(limit)
+                .order_by(AuditLog.occurred_at.desc(), AuditLog.audit_id.desc())
+                .limit(limit + 1)
                 .offset(offset)
             ).all()
         )
+        has_next = len(page_rows) > limit
+        logs = page_rows[:limit]
 
         user_ids = [str(log.user_id) for log in logs if log.user_id]
         user_name_map = _resolve_person_name_map(
@@ -4921,34 +4920,15 @@ class AdminWebService:
                 }
             )
 
-        # Collect distinct modules and entities for filter dropdowns
-        modules = sorted(
-            {
-                row[0]
-                for row in db.execute(select(AuditLog.table_schema).distinct()).all()
-                if row[0]
-            }
-        )
-        entities = sorted(
-            {
-                row[0]
-                for row in db.execute(select(AuditLog.table_name).distinct()).all()
-                if row[0]
-            }
-        )
-
-        total_pages = max(1, (total_count + limit - 1) // limit)
-        pagination = _build_pagination(page, total_pages, total_count, limit)
-
         return {
             "logs": logs_view,
-            "pagination": pagination,
+            "page": page,
+            "page_limit": limit,
+            "has_next": has_next,
             "search": search_value,
             "module_filter": module or "",
             "entity_filter": entity or "",
             "action_filter": action or "",
-            "modules": modules,
-            "entities": entities,
             "actions": [a.value for a in AuditAction],
         }
 

@@ -13,7 +13,7 @@ rather than in response to entity events. A Celery beat task calls
 """
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -142,7 +142,7 @@ class ScheduledRuleEvaluator:
                         results["errors"].append(str(e))
 
                 # Update last_executed_at to prevent re-firing
-                rule.last_executed_at = datetime.utcnow()
+                rule.last_executed_at = datetime.now(timezone.utc)
                 db.flush()
 
             except Exception as e:
@@ -160,7 +160,7 @@ class ScheduledRuleEvaluator:
             return True
 
         next_run = rule.last_executed_at + timedelta(minutes=interval_minutes)
-        return datetime.utcnow() >= next_run
+        return datetime.now(timezone.utc) >= next_run
 
     def _find_matching_entities(
         self,

@@ -1,30 +1,14 @@
 {% extends "admin/base_admin.html" %}
-{%- from "components/macros.html" import status_badge, pagination as render_pagination, live_search, icon_svg, pagination %}
+{%- from "components/macros.html" import status_badge, pagination_without_total, live_search, icon_svg %}
 
 {% block page_title %}Data Changes{% endblock %}
 {% block page_subtitle %}Field-level audit trail with tamper detection{% endblock %}
 
 {% block content %}
 <div class="space-y-6">
-    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <span class="text-sm text-slate-500 dark:text-slate-400">
-            {{ pagination.total }} change{{ 's' if pagination.total != 1 else '' }} recorded
-        </span>
-    </div>
-
     {% call(search_attrs) live_search(search=search, base_url="/admin/data-changes", placeholder="Search record ID, reason...", collapsible=true, active_filter_count=(1 if search else 0) + (1 if module_filter else 0) + (1 if entity_filter else 0) + (1 if action_filter else 0)) %}
-        <select aria-label="Filter by module" name="module" class="form-select" {{ search_attrs }}>
-            <option value="">All Modules</option>
-            {% for m in modules %}
-            <option value="{{ m }}" {{ 'selected' if module_filter == m else '' }}>{{ m | replace('_', ' ') | title }}</option>
-            {% endfor %}
-        </select>
-        <select aria-label="Filter by entity" name="entity" class="form-select" {{ search_attrs }}>
-            <option value="">All Entities</option>
-            {% for e in entities %}
-            <option value="{{ e }}" {{ 'selected' if entity_filter == e else '' }}>{{ e | replace('_', ' ') | title }}</option>
-            {% endfor %}
-        </select>
+        <input type="text" aria-label="Filter by module" name="module" value="{{ module_filter }}" placeholder="Module name" class="form-input" {{ search_attrs }}>
+        <input type="text" aria-label="Filter by entity" name="entity" value="{{ entity_filter }}" placeholder="Entity name" class="form-input" {{ search_attrs }}>
         <select aria-label="Filter by action" name="action" class="form-select" {{ search_attrs }}>
             <option value="">All Actions</option>
             {% for a in actions %}
@@ -34,6 +18,13 @@
     {% endcall %}
 
     <div id="results-container">
+    <p class="mb-4 text-sm text-slate-500 dark:text-slate-400">
+        {% if logs %}
+        Showing changes {{ (page - 1) * page_limit + 1 }}–{{ (page - 1) * page_limit + (logs | length) }}
+        {% else %}
+        No changes found
+        {% endif %}
+    </p>
     <div id="changes-table-container" class="admin-card overflow-hidden">
         <div class="table-container">
             <table class="w-full">
@@ -164,8 +155,12 @@
                                 <svg class="mx-auto h-12 w-12 text-slate-300 dark:text-slate-600 mb-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5" d="M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4"/>
                                 </svg>
-                                <p class="text-sm font-medium text-slate-900 dark:text-white">No data changes recorded yet</p>
-                                <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">Changes to records will appear here as they happen.</p>
+                                <p class="text-sm font-medium text-slate-900 dark:text-white">No changes found on this page</p>
+                                <p class="text-sm text-slate-500 dark:text-slate-400 mt-1">
+                                    {% if page > 1 %}Try the previous page.
+                                    {% elif search or module_filter or entity_filter or action_filter %}Try adjusting your filters.
+                                    {% else %}Changes to records will appear here as they happen.{% endif %}
+                                </p>
                             </div>
                         </td>
                     </tr>
@@ -175,11 +170,10 @@
         </div>
 
             {# Pagination #}
-            {{ render_pagination(
-                page=pagination.page,
-                total_pages=pagination.total_pages,
-                total_count=pagination.total,
-                limit=pagination.limit,
+            {{ pagination_without_total(
+                page=page,
+                has_next=has_next,
+                shown_count=logs | length,
                 search=search,
                 filters={"action": action_filter, "entity": entity_filter, "module": module_filter}
             ) }}

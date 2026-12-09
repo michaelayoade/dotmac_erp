@@ -501,6 +501,7 @@ class AdminOperationsMixin:
         page: int,
         limit: int = DEFAULT_PAGE_SIZE,
     ) -> dict:
+        offset = (page - 1) * limit
         conditions = []
         if organization_id:
             conditions.append(AuditLog.organization_id == organization_id)
@@ -523,10 +524,17 @@ class AdminOperationsMixin:
                     AuditLog.correlation_id.ilike(search_pattern),
                 )
             )
-        stmt = select(AuditLog).where(*conditions).order_by(AuditLog.occurred_at.desc())
-        result = paginate(db, stmt, PaginationParams.from_page(page, limit))
-        total_count = result.total
-        logs = list(result.items)
+        page_rows = list(
+            db.scalars(
+                select(AuditLog)
+                .where(*conditions)
+                .order_by(AuditLog.occurred_at.desc(), AuditLog.audit_id.desc())
+                .limit(limit + 1)
+                .offset(offset)
+            ).all()
+        )
+        has_next = len(page_rows) > limit
+        logs = page_rows[:limit]
         user_ids = [str(log.user_id) for log in logs if log.user_id]
         user_name_map = _resolve_person_name_map(
             db=db, person_ids=user_ids, organization_id=organization_id
@@ -555,30 +563,14 @@ class AdminOperationsMixin:
                     "has_hash": bool(log.hash_chain),
                 }
             )
-        modules = sorted(
-            {
-                row[0]
-                for row in db.execute(select(AuditLog.table_schema).distinct()).all()
-                if row[0]
-            }
-        )
-        entities = sorted(
-            {
-                row[0]
-                for row in db.execute(select(AuditLog.table_name).distinct()).all()
-                if row[0]
-            }
-        )
         return {
             "logs": logs_view,
-            "pagination": _build_pagination(
-                page, max(1, (total_count + limit - 1) // limit), total_count, limit
-            ),
+            "page": page,
+            "page_limit": limit,
+            "has_next": has_next,
             "search": search_value,
             "module_filter": module or "",
             "entity_filter": entity or "",
             "action_filter": action or "",
-            "modules": modules,
-            "entities": entities,
             "actions": [a.value for a in AuditAction],
         }
