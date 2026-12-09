@@ -56,11 +56,11 @@ manifest_digest = "sha256:cf1c33e9cfab4d17dfeac8b5ca1187f5b215f81328a8614dc14861
 # `source_revision`. Deliberately NOT a resolution of `:latest` or of a
 # `sha-<short>` tag: those are mutable references, which is the exact shape the
 # first line refuses.
-reference = "ghcr.io/michaelayoade/dotmac_erp@sha256:7b042359a4734c644859d106da64d5146fd93801118b6cf49bb22588965aed09"
+reference = "ghcr.io/michaelayoade/dotmac_erp@sha256:9731181facdf6070746ad71b6856fb128531e61cbb0beea5024777e1eef37086"
 # The exact protected-main revision the bound image was built from. Changing
 # either this or the digest without the other breaks the pairing that makes the
 # image identifiable, so they move together or not at all.
-source_revision = "ed3b806cc3d896aedec01cc93c15e280d56408fd" # pragma: allowlist secret
+source_revision = "6875fca3ee7da29717bbd8e8b11a64b7ee250e27" # pragma: allowlist secret
 
 # ─────────────────────────────────────────────────────────────────────────
 # Runtime materials — the exact env var NAMES ERP's app/worker/beat services
