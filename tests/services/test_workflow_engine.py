@@ -7,7 +7,7 @@ rate limiter caps.
 """
 
 import uuid
-from datetime import UTC, date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, patch
@@ -826,7 +826,7 @@ class TestScheduledRules:
         assert result["rules_due"] == 1
         assert result["actions_fired"] == 2
         assert mock_execute.call_count == 2
-        assert rule.last_executed_at.tzinfo is UTC
+        assert rule.last_executed_at.tzinfo is timezone.utc
 
 
 # ---------------------------------------------------------------------------
