@@ -60,15 +60,39 @@
                 </div>
             </section>
 
-            <section class="card p-6">
-                <div class="flex items-center justify-between"><h2 class="text-base font-semibold text-slate-900 dark:text-white">Participants</h2><span class="text-xs text-slate-500">{{ active_participants | length }} total</span></div>
-                <div class="mt-4 divide-y divide-slate-100 dark:divide-slate-800">
-                    {% for participant in active_participants %}
-                    <div class="flex items-center justify-between gap-3 py-3">
-                        <div class="min-w-0"><p class="truncate text-sm font-medium text-slate-800 dark:text-slate-200">{{ participant.participant_name }}</p><p class="truncate text-xs text-slate-500">{{ participant.participant_email }}</p></div>
-                    </div>
-                    {% else %}<p class="py-8 text-center text-sm text-slate-500">No active participants.</p>{% endfor %}
+            <section class="card p-6" x-data='{ expanded: false }'>
+                <div class="flex items-center justify-between gap-3">
+                    <h2 class="text-base font-semibold text-slate-900 dark:text-white">Participants</h2>
+                    <span class="text-xs text-slate-500 dark:text-slate-400">{{ active_participants | length }} total</span>
                 </div>
+                <div class="mt-4 grid gap-2 sm:grid-cols-2" x-show="!expanded">
+                    {% for participant in active_participants[:4] %}
+                    <div class="min-w-0 rounded-lg border border-slate-100 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-800">
+                        <p class="truncate text-sm font-medium text-slate-800 dark:text-slate-200" title="{{ participant.participant_name }}">{{ participant.participant_name }}</p>
+                    </div>
+                    {% else %}
+                    <p class="py-6 text-sm text-slate-500 dark:text-slate-400">No active participants.</p>
+                    {% endfor %}
+                </div>
+                {% if active_participants %}
+                <div class="mt-4 border-t border-slate-100 dark:border-slate-700">
+                    <button type="button" class="inline-flex min-h-11 items-center gap-1.5 pt-3 text-sm font-semibold text-violet-700 hover:text-violet-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 dark:text-violet-300 dark:hover:text-violet-200" @click="expanded = !expanded" :aria-expanded="expanded.toString()" aria-controls="organization-event-participants-full-list">
+                        <span x-show="!expanded">View all {{ active_participants | length }} participants</span>
+                        <span x-show="expanded" x-cloak>Show fewer participants</span>
+                        {{ icon_svg("chevron-down", "h-4 w-4 transition-transform") }}
+                    </button>
+                </div>
+                <div id="organization-event-participants-full-list" class="mt-3 divide-y divide-slate-100 dark:divide-slate-800" x-show="expanded" x-cloak>
+                    {% for participant in active_participants %}
+                    <div class="py-3">
+                        <p class="truncate text-sm font-medium text-slate-800 dark:text-slate-200" title="{{ participant.participant_name }}">{{ participant.participant_name }}</p>
+                        <p class="truncate text-xs text-slate-500 dark:text-slate-400" title="{{ participant.participant_email }}">{{ participant.participant_email }}</p>
+                    </div>
+                    {% else %}
+                    <p class="py-6 text-sm text-slate-500 dark:text-slate-400">No active participants.</p>
+                    {% endfor %}
+                </div>
+                {% endif %}
             </section>
         </div>
 
