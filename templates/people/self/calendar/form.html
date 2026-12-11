@@ -15,7 +15,8 @@
               const value = (name) => fields.namedItem(name).value.trim();
               const errors = {};
               const title = value("title");
-              const meetingUrl = value("meeting_url");
+              const meetingInput = fields.namedItem("meeting_url");
+              const meetingUrl = meetingInput.value.trim();
               const startDate = value("start_date");
               const endDate = value("end_date");
               const startTime = value("start_time");
@@ -61,6 +62,7 @@
                       : fields.namedItem(firstError);
                   input.focus();
               }
+              if (!firstError && focusFirstError) meetingInput.value = meetingUrl;
               return !firstError;
           }
       }'
