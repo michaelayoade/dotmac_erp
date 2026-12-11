@@ -4,12 +4,76 @@
 {% block breadcrumbs %}<nav aria-label="Breadcrumb"><ol class="flex flex-wrap items-center gap-2"><li><a href="/people/self">Self Service</a></li><li>{{ icon_svg("chevron-right", "h-4 w-4") }} <a href="/people/self/calendar">My Calendar</a></li><li>{{ icon_svg("chevron-right", "h-4 w-4") }} {{ 'Edit event' if event else 'Create event' }}</li></ol></nav>{% endblock %}
 {% block content %}
 {% set form_action = '/people/self/calendar/events/' ~ event.event_id ~ '/edit' if event else '/people/self/calendar/events/new' %}
-<form action="{{ form_action }}" method="post" class="mx-auto max-w-5xl space-y-5 page-enter" x-data="{ allDay: {{ 'true' if form_data.all_day else 'false' }} }">
+<form action="{{ form_action }}" method="post" novalidate
+      class="mx-auto max-w-5xl space-y-5 page-enter"
+      x-data='{
+          allDay: {{ 'true' if form_data.all_day else 'false' }},
+          errors: {},
+          attempted: false,
+          validate(form, focusFirstError) {
+              const fields = form.elements;
+              const value = (name) => fields.namedItem(name).value.trim();
+              const errors = {};
+              const title = value("title");
+              const meetingInput = fields.namedItem("meeting_url");
+              const meetingUrl = meetingInput.value.trim();
+              const startDate = value("start_date");
+              const endDate = value("end_date");
+              const startTime = value("start_time");
+              const endTime = value("end_time");
+              const allDay = fields.namedItem("all_day").checked;
+
+              if (!title) errors.title = "Enter an event title.";
+              else if (title.length > 200) errors.title = "Use 200 characters or fewer.";
+
+              if (meetingUrl) {
+                  try {
+                      const url = new URL(meetingUrl);
+                      if (!["http:", "https:"].includes(url.protocol) || !url.hostname) {
+                          errors.meeting_url = "Enter a valid http or https meeting link.";
+                      }
+                  } catch {
+                      errors.meeting_url = "Enter a valid http or https meeting link.";
+                  }
+              }
+
+              if (!startDate) errors.start_date = "Choose a start date.";
+              if (!endDate) errors.end_date = "Choose an end date.";
+              if (!allDay && !startTime) errors.start_time = "Choose a start time.";
+              if (!allDay && !endTime) errors.end_time = "Choose an end time.";
+              if (startDate && endDate && startDate > endDate) {
+                  errors.end_date = "End date cannot be before start date.";
+              } else if (!allDay && startDate && endDate && startDate === endDate
+                         && startTime && endTime && !(endTime > startTime)) {
+                  errors.end_time = "End time must be after start time.";
+              }
+
+              if (form.querySelectorAll("input[name=reminder_offsets]:checked").length > 3) {
+                  errors.reminder_offsets = "Choose no more than three reminders.";
+              }
+
+              this.errors = errors;
+              const firstError = ["title", "meeting_url", "start_date", "start_time",
+                                  "end_date", "end_time", "reminder_offsets"]
+                  .find((name) => errors[name]);
+              if (firstError && focusFirstError) {
+                  const input = firstError === "reminder_offsets"
+                      ? form.querySelector("input[name=reminder_offsets]")
+                      : fields.namedItem(firstError);
+                  input.focus();
+              }
+              if (!firstError && focusFirstError) meetingInput.value = meetingUrl;
+              return !firstError;
+          }
+      }'
+      @submit="attempted = true; validate($event.currentTarget, true) || $event.preventDefault()"
+      @input="attempted && validate($event.currentTarget, false)"
+      @change="attempted && validate($event.currentTarget, false)">
 {{ request.state.csrf_form | safe }}{% if event %}<input type="hidden" name="version" value="{{ event.version }}">{% endif %}{% if error %}<div class="rounded-xl border border-red-200 bg-red-50 p-4 text-sm" role="alert">{{ error }}</div>{% endif %}
 <section class="card p-5 sm:p-6"><h2 class="text-xl font-semibold">{{ 'Edit personal event' if event else 'Create a personal event' }}</h2><p class="mt-1 text-sm text-slate-500">Only you and employees you explicitly invite can see this event.</p></section>
-<div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]"><div class="space-y-5"><section class="card p-5 sm:p-6"><h2 class="text-base font-semibold">Event details</h2><div class="mt-5 grid gap-5 sm:grid-cols-2"><div class="sm:col-span-2"><label for="title">Event title <span class="text-red-500">*</span></label><input id="title" name="title" required maxlength="200" value="{{ form_data.title }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div class="sm:col-span-2"><label for="description">Description</label><textarea id="description" name="description" rows="3" class="mt-2 w-full rounded-xl border px-4 py-2.5">{{ form_data.description }}</textarea></div><div class="sm:col-span-2"><label for="event_details">Additional details</label><textarea id="event_details" name="event_details" rows="3" class="mt-2 w-full rounded-xl border px-4 py-2.5">{{ form_data.event_details }}</textarea></div><div><label for="location">Location</label><input id="location" name="location" value="{{ form_data.location }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div><label for="meeting_url">Meeting link (optional)</label><input id="meeting_url" name="meeting_url" type="url" value="{{ form_data.meeting_url }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div><label for="color">Event colour</label><input id="color" name="color" type="color" value="{{ form_data.color }}" class="mt-2 h-11 w-full rounded-xl border px-2"></div><div><label for="timezone">Time zone</label><select id="timezone" name="timezone" class="mt-2 w-full rounded-xl border px-4 py-2.5"><option value="Africa/Lagos" {{ 'selected' if form_data.timezone == 'Africa/Lagos' else '' }}>Africa/Lagos (WAT)</option><option value="UTC" {{ 'selected' if form_data.timezone == 'UTC' else '' }}>UTC</option></select></div></div></section>
-<section class="card p-5 sm:p-6"><div class="flex items-center justify-between"><h2 class="text-base font-semibold">Date and time</h2><label><input type="checkbox" name="all_day" value="1" x-model="allDay"> All day</label></div><div class="mt-5 grid gap-5 sm:grid-cols-2"><div><label for="start_date">Start date <span class="text-red-500">*</span></label><input id="start_date" name="start_date" type="date" required value="{{ form_data.start_date }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div x-show="!allDay"><label for="start_time">Start time</label><input id="start_time" name="start_time" type="time" :required="!allDay" value="{{ form_data.start_time }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div><label for="end_date">End date <span class="text-red-500">*</span></label><input id="end_date" name="end_date" type="date" required value="{{ form_data.end_date }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div x-show="!allDay"><label for="end_time">End time</label><input id="end_time" name="end_time" type="time" :required="!allDay" value="{{ form_data.end_time }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div></div></section>
+<div class="grid gap-5 lg:grid-cols-[minmax(0,1fr)_20rem]"><div class="space-y-5"><section class="card p-5 sm:p-6"><h2 class="text-base font-semibold">Event details</h2><div class="mt-5 grid gap-5 sm:grid-cols-2"><div class="sm:col-span-2"><label for="title">Event title <span class="text-red-500">*</span></label><input id="title" name="title" required maxlength="200" value="{{ form_data.title }}" class="mt-2 w-full rounded-xl border px-4 py-2.5" :aria-invalid="Boolean(errors.title).toString()" aria-describedby="title_error"><p id="title_error" class="mt-1 text-xs text-rose-600 dark:text-rose-400" x-show="errors.title" x-text="errors.title" x-cloak role="alert"></p></div><div class="sm:col-span-2"><label for="description">Description</label><textarea id="description" name="description" rows="3" class="mt-2 w-full rounded-xl border px-4 py-2.5">{{ form_data.description }}</textarea></div><div class="sm:col-span-2"><label for="event_details">Additional details</label><textarea id="event_details" name="event_details" rows="3" class="mt-2 w-full rounded-xl border px-4 py-2.5">{{ form_data.event_details }}</textarea></div><div><label for="location">Location</label><input id="location" name="location" value="{{ form_data.location }}" class="mt-2 w-full rounded-xl border px-4 py-2.5"></div><div><label for="meeting_url">Meeting link (optional)</label><input id="meeting_url" name="meeting_url" type="url" value="{{ form_data.meeting_url }}" class="mt-2 w-full rounded-xl border px-4 py-2.5" :aria-invalid="Boolean(errors.meeting_url).toString()" aria-describedby="meeting_url_error"><p id="meeting_url_error" class="mt-1 text-xs text-rose-600 dark:text-rose-400" x-show="errors.meeting_url" x-text="errors.meeting_url" x-cloak role="alert"></p></div><div><label for="color">Event colour</label><input id="color" name="color" type="color" value="{{ form_data.color }}" class="mt-2 h-11 w-full rounded-xl border px-2"></div><div><label for="timezone">Time zone</label><select id="timezone" name="timezone" class="mt-2 w-full rounded-xl border px-4 py-2.5"><option value="Africa/Lagos" {{ 'selected' if form_data.timezone == 'Africa/Lagos' else '' }}>Africa/Lagos (WAT)</option><option value="UTC" {{ 'selected' if form_data.timezone == 'UTC' else '' }}>UTC</option></select></div></div></section>
+<section class="card p-5 sm:p-6"><div class="flex items-center justify-between"><h2 class="text-base font-semibold">Date and time</h2><label><input type="checkbox" name="all_day" value="1" x-model="allDay"> All day</label></div><div class="mt-5 grid gap-5 sm:grid-cols-2"><div><label for="start_date">Start date <span class="text-red-500">*</span></label><input id="start_date" name="start_date" type="date" required value="{{ form_data.start_date }}" class="mt-2 w-full rounded-xl border px-4 py-2.5" :aria-invalid="Boolean(errors.start_date).toString()" aria-describedby="start_date_error"><p id="start_date_error" class="mt-1 text-xs text-rose-600 dark:text-rose-400" x-show="errors.start_date" x-text="errors.start_date" x-cloak role="alert"></p></div><div x-show="!allDay"><label for="start_time">Start time</label><input id="start_time" name="start_time" type="time" :required="!allDay" value="{{ form_data.start_time }}" class="mt-2 w-full rounded-xl border px-4 py-2.5" :aria-invalid="Boolean(errors.start_time).toString()" aria-describedby="start_time_error"><p id="start_time_error" class="mt-1 text-xs text-rose-600 dark:text-rose-400" x-show="errors.start_time" x-text="errors.start_time" x-cloak role="alert"></p></div><div><label for="end_date">End date <span class="text-red-500">*</span></label><input id="end_date" name="end_date" type="date" required value="{{ form_data.end_date }}" class="mt-2 w-full rounded-xl border px-4 py-2.5" :aria-invalid="Boolean(errors.end_date).toString()" aria-describedby="end_date_error"><p id="end_date_error" class="mt-1 text-xs text-rose-600 dark:text-rose-400" x-show="errors.end_date" x-text="errors.end_date" x-cloak role="alert"></p></div><div x-show="!allDay"><label for="end_time">End time</label><input id="end_time" name="end_time" type="time" :required="!allDay" value="{{ form_data.end_time }}" class="mt-2 w-full rounded-xl border px-4 py-2.5" :aria-invalid="Boolean(errors.end_time).toString()" aria-describedby="end_time_error"><p id="end_time_error" class="mt-1 text-xs text-rose-600 dark:text-rose-400" x-show="errors.end_time" x-text="errors.end_time" x-cloak role="alert"></p></div></div></section>
 {% if can_invite %}<section class="card p-5 sm:p-6"><h2 class="text-base font-semibold">Participants</h2><p class="mt-1 text-xs text-slate-500">Search active and on-leave employees, departments, and designations.</p><div class="mt-4">{% set picker_id = 'self-participant-picker' %}{% set accent = 'violet' %}{% set can_add_everyone = false %}{% include "components/calendar_participant_picker.html" %}</div>{% if excluded_count %}<p class="mt-3 text-xs text-amber-700">{{ excluded_count }} employee{{ 's are' if excluded_count != 1 else ' is' }} unavailable.</p>{% endif %}</section>{% endif %}
-</div><aside><section class="card p-5"><h2 class="text-base font-semibold">Reminders</h2><p class="mt-1 text-xs text-slate-500">Choose up to three.</p><div class="mt-4 space-y-3">{% for value, label in [(15, '15 minutes before'), (60, '1 hour before'), (1440, '1 day before'), (10080, '1 week before')] %}<label class="flex items-center gap-3 text-sm"><input type="checkbox" name="reminder_offsets" value="{{ value }}" {{ 'checked' if value | string in form_data.reminder_offsets else '' }}> {{ label }}</label>{% endfor %}</div></section></aside></div>
+</div><aside><section class="card p-5"><h2 id="reminders_heading" class="text-base font-semibold">Reminders</h2><p class="mt-1 text-xs text-slate-500">Choose up to three.</p><div class="mt-4 space-y-3" role="group" aria-labelledby="reminders_heading" aria-describedby="reminder_offsets_error" :aria-invalid="Boolean(errors.reminder_offsets).toString()">{% for value, label in [(15, '15 minutes before'), (60, '1 hour before'), (1440, '1 day before'), (10080, '1 week before')] %}<label class="flex items-center gap-3 text-sm"><input type="checkbox" name="reminder_offsets" value="{{ value }}" {{ 'checked' if value | string in form_data.reminder_offsets else '' }}> {{ label }}</label>{% endfor %}</div><p id="reminder_offsets_error" class="mt-2 text-xs text-rose-600 dark:text-rose-400" x-show="errors.reminder_offsets" x-text="errors.reminder_offsets" x-cloak role="alert"></p></section></aside></div>
 <div class="sticky bottom-4 flex justify-between rounded-2xl border bg-white/95 p-4 shadow-xl"><a href="{{ '/people/self/calendar/events/' ~ event.event_id if event else '/people/self/calendar' }}" class="rounded-xl border px-4 py-2.5">Cancel</a><button type="submit" class="rounded-xl bg-violet-600 px-5 py-2.5 text-white">{{ 'Save changes' if event else 'Create event' }}</button></div>
 </form>{% endblock %}
