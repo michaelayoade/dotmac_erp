@@ -1,0 +1,127 @@
+{% from "components/macros.html" import empty_state, progress_bar %}
+
+<section class="card" aria-labelledby="expense-category-chart-title">
+    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-700 px-5 py-4">
+        <div>
+            <h2 id="expense-category-chart-title" class="text-lg font-semibold text-slate-900 dark:text-white">Claimed by Category</h2>
+            <p class="text-sm text-slate-500 dark:text-slate-400">{{ category_view.category_count }} categories · percentages use all category expenses in the selected period</p>
+        </div>
+        <nav class="flex flex-wrap gap-2 print:hidden" aria-label="Category chart size">
+            {% for option in category_view.limit_options %}
+            <a href="{{ option.url }}" class="btn {% if category_view.limit == option.value %}btn-primary{% else %}btn-secondary{% endif %}"
+               {% if category_view.limit == option.value %}aria-current="true"{% endif %}>{{ option.label }}</a>
+            {% else %}
+            <span class="text-sm text-slate-500 dark:text-slate-400">No chart options available.</span>
+            {% endfor %}
+        </nav>
+    </div>
+    <div class="p-5 space-y-4">
+        {% if not category_report.reconciliation.is_reconciled %}
+        <div role="alert" class="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            <p class="font-semibold">Category totals need reconciliation</p>
+            <p class="mt-1">Category items total {{ category_report.total_claimed | format_currency }} claimed and {{ category_report.total_approved | format_currency }} approved.
+                Matching claims total {{ category_report.reconciliation.overall_claimed | format_currency }} claimed and {{ category_report.reconciliation.overall_approved | format_currency }} approved.
+                Review the affected claim items before relying on this breakdown.</p>
+        </div>
+        {% endif %}
+        <ul class="space-y-4" aria-label="Claimed amounts by category, highest first; Other combines remaining categories">
+            {% for cat in category_view.bars %}
+            <li data-ui-tooltip="{{ cat.category_name }} — Claimed: {{ cat.claimed_amount | format_currency }} · {{ '{:.1f}%'.format(cat.percentage) }} of total"
+                {% if cat.is_other %}class="border-t border-slate-200 dark:border-slate-700 pt-4"{% endif %}>
+                {% if cat.is_other %}
+                {% set category_href = category_view.other_url ~ "#expense-category-breakdown" %}
+                {% set bar_label = "View remaining categories" %}
+                {% else %}
+                {% set category_href = "/expense/claims/list?start_date=" ~ start_date ~ "&end_date=" ~ end_date ~ "&category_id=" ~ cat.category_id %}
+                {% set bar_label = "View claims for " ~ cat.category_name %}
+                {% endif %}
+                {{ progress_bar(cat.category_name, (cat.claimed_amount | format_currency) ~ " · " ~ "{:.1f}%".format(cat.percentage), cat.width_pct, color="green", height="h-3", bar_href=category_href, bar_label=bar_label) }}
+            </li>
+            {% else %}
+            <li>{{ empty_state("No category expenses", "No expense items match the selected period.", "chart") }}</li>
+            {% endfor %}
+        </ul>
+        {% if category_view.bars %}
+        <div class="flex items-center justify-center gap-2 border-t border-slate-200 dark:border-slate-700 pt-4" aria-label="Category chart legend">
+            <span class="w-3 h-3 rounded bg-green-500" aria-hidden="true"></span>
+            <span class="text-sm text-slate-600 dark:text-slate-300">Claimed expenses by category</span>
+        </div>
+        <p class="text-sm text-slate-500 dark:text-slate-400">Category total: <span class="font-mono tabular-nums">{{ category_report.total_claimed | format_currency }}</span>. Bar lengths are relative to the largest displayed amount.</p>
+        {% endif %}
+    </div>
+</section>
+
+<details id="expense-category-breakdown" class="card" aria-labelledby="expense-category-table-title" {% if category_view.expanded %}open{% endif %}>
+    <summary class="cursor-pointer border-b border-slate-200 dark:border-slate-700 px-5 py-4 text-slate-900 dark:text-white">
+        <h2 id="expense-category-table-title" class="inline text-lg font-semibold">Category Breakdown</h2>
+    </summary>
+    <div class="border-b border-slate-200 dark:border-slate-700 px-5 py-4">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+            {% if category_view.scope == "other" %}
+            <a href="{{ category_view.reset_url }}#expense-category-breakdown" class="btn btn-secondary print:hidden">Show all categories</a>
+            {% endif %}
+        </div>
+        <p class="mt-1 text-sm text-slate-500 dark:text-slate-400">
+            {% if category_view.scope == "other" %}Showing the {{ category_view.remaining_count }} categories grouped under Other. {% endif %}
+            Amounts are from category items. Select a chart bar to view matching claims, which can also contain other categories.
+        </p>
+        <form method="get" action="/expense/reports/trends#expense-category-breakdown" class="mt-4 flex flex-wrap items-end gap-3 print:hidden">
+            <input type="hidden" name="start_date" value="{{ start_date }}">
+            <input type="hidden" name="end_date" value="{{ end_date }}">
+            <input type="hidden" name="category_limit" value="{{ category_view.limit }}">
+            <input type="hidden" name="category_scope" value="{{ category_view.scope }}">
+            <input type="hidden" name="category_details" value="open">
+            <div class="flex-1 min-w-0">
+                <label for="trends-category-search" class="form-label">Search category</label>
+                <input id="trends-category-search" type="search" name="category_search" value="{{ category_view.search }}" placeholder="Search category name…" class="form-input w-full">
+            </div>
+            <div>
+                <label for="trends-category-sort" class="form-label">Sort by</label>
+                <select id="trends-category-sort" name="category_sort" class="form-select">
+                    <option value="amount" {% if category_view.sort == "amount" %}selected{% endif %}>Claimed: highest first</option>
+                    <option value="name" {% if category_view.sort == "name" %}selected{% endif %}>Category: A–Z</option>
+                </select>
+            </div>
+            <button type="submit" class="btn btn-secondary">Apply</button>
+        </form>
+    </div>
+    <div class="table-container">
+        <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-700">
+            <caption class="sr-only">Category expense items and claimed totals for {{ start_date }} to {{ end_date }}. Percentages use the full category total.</caption>
+            <thead>
+                <tr class="bg-slate-50 dark:bg-slate-800/50">
+                    <th scope="col" class="px-5 py-3 text-left text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Category</th>
+                    <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Expense Items</th>
+                    <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Claimed Amount</th>
+                    <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">% of Total</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-200 dark:divide-slate-700">
+                {% for cat in category_view.rows %}
+                <tr class="hover:bg-slate-50 dark:hover:bg-slate-800/50">
+                    <td class="px-5 py-3">
+                        <span class="font-medium text-slate-900 dark:text-white">{{ cat.category_name }}</span>
+                        <div class="text-xs font-mono text-slate-500 dark:text-slate-400">{{ cat.category_code }}</div>
+                    </td>
+                    <td class="px-5 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">{{ cat.item_count }}</td>
+                    <td class="px-5 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">{{ cat.claimed_amount | format_currency }}</td>
+                    <td class="px-5 py-3 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300">{{ "{:.1f}%".format(cat.percentage) }}</td>
+                </tr>
+                {% else %}
+                <tr><td colspan="4" class="p-0">{{ empty_state("No matching categories", "Try another category name or date range.", "search") }}</td></tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+        <p class="text-sm text-slate-500 dark:text-slate-400">{{ category_view.first_row }}–{{ category_view.last_row }} of {{ category_view.row_count }} categories · Page {{ category_view.page }} of {{ category_view.total_pages }}</p>
+        <nav class="flex gap-2 print:hidden" aria-label="Category table pages">
+            {% if category_view.page > 1 %}
+            <a href="{{ category_view.previous_url }}#expense-category-breakdown" class="btn btn-secondary" rel="prev">Previous</a>
+            {% endif %}
+            {% if category_view.page < category_view.total_pages %}
+            <a href="{{ category_view.next_url }}#expense-category-breakdown" class="btn btn-secondary" rel="next">Next</a>
+            {% endif %}
+        </nav>
+    </div>
+</details>

@@ -319,7 +319,7 @@
    PROGRESS BAR
    Usage: {{ progress_bar("Revenue", "$50,000", 75, color="emerald") }}
    ============================================ #}
-{% macro progress_bar(label, value, percentage, color="teal", height="h-2") %}
+{% macro progress_bar(label, value, percentage, color="teal", height="h-2", bar_href=none, bar_label=none) %}
 {% set colors = {
   'emerald': 'from-emerald-500 to-teal-500',
   'rose': 'from-rose-500 to-pink-500',
@@ -328,13 +328,19 @@
   'teal': 'from-teal-500 to-cyan-500'
 } %}
 {% set pct = [percentage|float, 100]|min %}
+{% set fill_classes = 'bg-green-500' if color == 'green' else 'bg-gradient-to-r ' ~ colors.get(color, colors.teal) %}
 <div class="space-y-1">
   <div class="flex items-center justify-between text-sm">
     <span class="text-slate-600 dark:text-slate-300">{{ label }}</span>
     <span class="font-mono font-medium text-slate-900 dark:text-white">{{ value }}</span>
   </div>
   <div class="{{ height }} bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-    <div class="h-full bg-gradient-to-r {{ colors.get(color, colors.teal) }} rounded-full transition-all" style="width: {{ pct }}%"></div>
+    {% if bar_href %}
+    <a href="{{ bar_href }}" aria-label="{{ bar_label if bar_label else 'View details' }}"
+       class="block h-full {{ fill_classes }} rounded-full transition-all" style="width: {{ pct }}%"></a>
+    {% else %}
+    <div class="h-full {{ fill_classes }} rounded-full transition-all" style="width: {{ pct }}%"></div>
+    {% endif %}
   </div>
 </div>
 {% endmacro %}
