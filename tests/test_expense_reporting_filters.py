@@ -4,6 +4,11 @@ import uuid
 from datetime import date
 from decimal import Decimal
 from types import SimpleNamespace
+from unittest.mock import Mock
+
+import html5lib
+import pytest
+from fastapi import Request
 
 from app.models.expense import (
     ExpenseCategory,
@@ -17,6 +22,8 @@ from app.models.person import Person
 from app.services.expense.dashboard_web import expense_dashboard_service
 from app.services.expense.expense_service import ExpenseService
 from app.services.expense.web import expense_claims_web_service
+from app.services.expense import web_categories_reports
+from app.services.expense.trends_view import build_trends_category_view
 from app.templates import templates
 
 
@@ -337,6 +344,127 @@ def test_expense_trends_respects_explicit_date_range(db_session, engine):
         "expense_trends_2026-01-20_to_2026-02-10.csv"
         in export.headers["Content-Disposition"]
     )
+
+
+def test_trends_page_uses_the_same_effective_dates_for_category_report(monkeypatch):
+    org_id = uuid.uuid4()
+    start, end = date(2026, 1, 20), date(2026, 2, 10)
+    svc = Mock()
+    svc.get_expense_trends_report.return_value = {"start_date": start, "end_date": end}
+    svc.get_expense_by_category_report.return_value = {
+        "start_date": start,
+        "end_date": end,
+        "categories": [],
+    }
+    monkeypatch.setattr(web_categories_reports, "ExpenseService", lambda db: svc)
+    monkeypatch.setattr(web_categories_reports, "base_context", lambda *args: {})
+    monkeypatch.setattr(
+        templates, "TemplateResponse", lambda request, name, context: context
+    )
+    request = Request({"type": "http", "query_string": b"category_limit=20"})
+    context = expense_claims_web_service.expense_trends_report_response(
+        request=request,
+        auth=SimpleNamespace(organization_id=org_id),
+        db=Mock(),
+        months=12,
+        start_date=None,
+        end_date=end.isoformat(),
+    )
+    svc.get_expense_trends_report.assert_called_once_with(
+        org_id,
+        months=12,
+        start_date=None,
+        end_date=end,
+    )
+    svc.get_expense_by_category_report.assert_called_once_with(
+        org_id,
+        start_date=start,
+        end_date=end,
+    )
+    assert context["start_date"] == start.isoformat()
+    assert context["end_date"] == end.isoformat()
+    assert context["category_view"]["limit"] == "20"
+
+
+@pytest.mark.parametrize("reconciled", [True, False])
+def test_trends_category_partial_escapes_names_and_shows_reconciliation(reconciled):
+    category_id = uuid.uuid4()
+    report = {
+        "start_date": date(2026, 1, 20),
+        "end_date": date(2026, 2, 10),
+        "categories": [
+            {
+                "category_id": category_id,
+                "category_name": '<script>alert("x")</script>',
+                "category_code": "TEST",
+                "item_count": 2,
+                "claimed_amount": Decimal("100"),
+                "percentage": Decimal("100"),
+            }
+        ],
+        "total_claimed": Decimal("100"),
+        "total_approved": Decimal("80"),
+        "reconciliation": {
+            "is_reconciled": reconciled,
+            "overall_claimed": Decimal("110"),
+            "overall_approved": Decimal("90"),
+        },
+    }
+    html = templates.env.from_string(
+        '{% from "components/macros.html" import icon_svg %}'
+        '{% include "expense/reports/_trends_categories.html" %}'
+    ).render(
+        category_report=report,
+        category_view=build_trends_category_view(report, {}),
+        start_date="2026-01-20",
+        end_date="2026-02-10",
+    )
+    document = html5lib.parseFragment(html, namespaceHTMLElements=False)
+    assert document.find(".//script") is None
+    assert '<script>alert("x")</script>' in "".join(document.itertext())
+    tooltips = document.findall(".//li[@data-ui-tooltip]")
+    assert len(tooltips) == 1
+    assert (
+        tooltips[0]
+        .attrib["data-ui-tooltip"]
+        .startswith('<script>alert("x")</script> — Claimed: ')
+    )
+    assert "100.0% of total" in tooltips[0].attrib["data-ui-tooltip"]
+    category_links = tooltips[0].findall(".//a")
+    assert (
+        len(category_links) == 1
+    )  # Only the bar links; name and amount are plain text.
+    assert category_links[0].attrib["aria-label"].startswith("View claims for ")
+    assert not "".join(category_links[0].itertext()).strip()
+    legend = document.find('.//div[@aria-label="Category chart legend"]')
+    assert legend is not None
+    assert "Claimed expenses by category" in "".join(legend.itertext())
+    assert (document.find('.//div[@role="alert"]') is None) == reconciled
+    links = [a.attrib["href"] for a in document.iter("a")]
+    assert any(
+        f"category_id={category_id}" in link
+        and "start_date=2026-01-20&end_date=2026-02-10" in link
+        for link in links
+    )
+
+
+def test_report_tabs_preserve_selected_dates_when_opening_trends():
+    html = templates.env.get_template("expense/reports/_report_tabs.html").render(
+        start_date="2026-01-20",
+        end_date="2026-02-10",
+        current_report_view="category",
+    )
+    document = html5lib.parseFragment(html, namespaceHTMLElements=False)
+    trends = next(
+        a
+        for a in document.iter("a")
+        if a.attrib["href"].startswith("/expense/reports/trends")
+    )
+    assert (
+        trends.attrib["href"]
+        == "/expense/reports/trends?start_date=2026-01-20&end_date=2026-02-10"
+    )
+    assert trends.attrib["hx-get"] == trends.attrib["href"]
 
 
 def test_category_breakdown_reconciles_multiple_categories_and_rounding(

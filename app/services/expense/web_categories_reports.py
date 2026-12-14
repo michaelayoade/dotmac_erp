@@ -16,6 +16,7 @@ from app.services.common import PaginationParams, coerce_uuid
 from app.services.common_filters import build_active_filters
 from app.services.expense.expense_service import ExpenseService, ExpenseServiceError
 from app.services.expense.limit_service import ExpenseLimitService
+from app.services.expense.trends_view import build_trends_category_view
 from app.services.expense.web_common import ExpenseWebCommonMixin
 from app.templates import templates
 from app.web.deps import base_context
@@ -676,16 +677,26 @@ class ExpenseCategoriesReportsWebMixin(ExpenseWebCommonMixin):
         org_id = coerce_uuid(auth.organization_id)
         parsed_start = ExpenseCategoriesReportsWebMixin._safe_iso_date(start_date)
         parsed_end = ExpenseCategoriesReportsWebMixin._safe_iso_date(end_date)
-        report_data = ExpenseService(db).get_expense_trends_report(
+        svc = ExpenseService(db)
+        report_data = svc.get_expense_trends_report(
             org_id,
             months=months,
             start_date=parsed_start,
             end_date=parsed_end,
         )
+        category_report = svc.get_expense_by_category_report(
+            org_id,
+            start_date=report_data["start_date"],
+            end_date=report_data["end_date"],
+        )
         context = base_context(request, auth, "Expense Trends Report", "expense")
         context.update(
             {
                 "report": report_data,
+                "category_report": category_report,
+                "category_view": build_trends_category_view(
+                    category_report, request.query_params
+                ),
                 "start_date": report_data["start_date"].isoformat(),
                 "end_date": report_data["end_date"].isoformat(),
                 "active_filters": build_active_filters(

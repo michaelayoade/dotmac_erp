@@ -10,10 +10,10 @@
     <div class="flex flex-wrap items-center justify-between gap-3">
         <div>
             <h1 class="text-2xl font-semibold text-slate-900 dark:text-white">Expense Trends</h1>
-            <p class="text-sm text-slate-500 dark:text-slate-400">Monthly expense trends over time</p>
+            <p class="text-sm text-slate-500 dark:text-slate-400">Claimed expenses over time and by category</p>
         </div>
         <div class="flex flex-wrap items-center gap-2 print:hidden">
-            <a href="/expense/reports/summary" class="btn btn-secondary h-9 px-3">
+            <a href="/expense/reports/summary?start_date={{ start_date }}&end_date={{ end_date }}" class="btn btn-secondary h-9 px-3">
                 {{ icon_svg("arrow-left", "h-4 w-4 mr-1") }}
                 Back to Summary
             </a>
@@ -21,7 +21,12 @@
             <a href="/expense/reports/trends/export?start_date={{ start_date }}&end_date={{ end_date }}"
                class="btn btn-secondary h-9 px-3">
                 {{ icon_svg("download", "h-4 w-4 mr-1.5") }}
-                Export CSV
+                Monthly CSV
+            </a>
+            <a href="/expense/reports/by-category/export?start_date={{ start_date }}&end_date={{ end_date }}"
+               class="btn btn-secondary h-9 px-3">
+                {{ icon_svg("download", "h-4 w-4 mr-1.5") }}
+                Category CSV
             </a>
             {% endif %}
         </div>
@@ -46,7 +51,7 @@
     {% set report_hero_stats = [
         {"label": "Months", "value": report.months | length, "icon": "calendar", "icon_bg": "bg-amber-100 dark:bg-amber-900/30", "icon_class": "h-6 w-6 text-amber-600 dark:text-amber-400"},
         {"label": "Total Claimed", "value": "{:,.2f}".format(report.total_claimed), "icon": "currency", "icon_bg": "bg-blue-100 dark:bg-blue-900/30", "icon_class": "h-6 w-6 text-blue-600 dark:text-blue-400", "value_class": "text-slate-900 dark:text-white font-mono"},
-        {"label": "Reimbursed", "value": "{:,.2f}".format(report.total_approved), "icon": "check-circle", "icon_bg": "bg-green-100 dark:bg-green-900/30", "icon_class": "h-6 w-6 text-green-600 dark:text-green-400", "value_class": "text-green-600 dark:text-green-400 font-mono"},
+        {"label": "Approved Amount", "value": "{:,.2f}".format(report.total_approved), "icon": "check-circle", "icon_bg": "bg-green-100 dark:bg-green-900/30", "icon_class": "h-6 w-6 text-green-600 dark:text-green-400", "value_class": "text-green-600 dark:text-green-400 font-mono"},
         {"label": "Avg Monthly", "value": "{:,.2f}".format(report.average_monthly), "icon": "chart", "icon_bg": "bg-violet-100 dark:bg-violet-900/30", "icon_class": "h-6 w-6 text-violet-600 dark:text-violet-400", "value_class": "text-slate-900 dark:text-white font-mono"}
     ] %}
     {% include "expense/reports/_report_hero_stats.html" %}
@@ -96,11 +101,13 @@
         {% endif %}
     </div>
 
+    {% include "expense/reports/_trends_categories.html" %}
+
     <!-- Monthly Breakdown Table -->
-    <div class="card">
-        <div class="border-b border-slate-200 dark:border-slate-700 px-5 py-4">
-            <h2 class="text-lg font-semibold text-slate-900 dark:text-white">Monthly Breakdown</h2>
-        </div>
+    <details class="card">
+        <summary class="cursor-pointer border-b border-slate-200 dark:border-slate-700 px-5 py-4 text-slate-900 dark:text-white">
+            <h2 class="inline text-lg font-semibold">Monthly Breakdown</h2>
+        </summary>
         {% if report.months %}
         <div class="table-container">
             <table class="min-w-full divide-y divide-slate-200 dark:divide-slate-700">
@@ -109,7 +116,7 @@
                         <th scope="col" class="px-5 py-3 text-left text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Month</th>
                         <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Claims</th>
                         <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Claimed</th>
-                        <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Reimbursed</th>
+                        <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">Approved Amount</th>
                         <th scope="col" class="px-5 py-3 text-right text-xs font-semibold text-slate-600 dark:text-slate-300 uppercase tracking-wider">vs Avg</th>
                     </tr>
                 </thead>
@@ -169,7 +176,7 @@
             <p class="text-slate-500 dark:text-slate-400">No expense data available for the selected period.</p>
         </div>
         {% endif %}
-    </div>
+    </details>
 
     </div>
 </div>

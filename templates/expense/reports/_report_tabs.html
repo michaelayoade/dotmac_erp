@@ -5,7 +5,11 @@
 {% if end_date %}{% set _ = employee_query.append("end_date=" ~ end_date) %}{% endif %}
 {% if department_id %}{% set _ = employee_query.append("department_id=" ~ department_id) %}{% endif %}
 {% set employee_href = "/expense/reports/by-employee" ~ ("?" ~ employee_query | join("&") if employee_query else "") %}
-{% set trends_href = "/expense/reports/trends" ~ ("?months=" ~ months if months is defined and months else "") %}
+{% set trends_query = [] %}
+{% if start_date %}{% set _ = trends_query.append("start_date=" ~ start_date) %}{% endif %}
+{% if end_date %}{% set _ = trends_query.append("end_date=" ~ end_date) %}{% endif %}
+{% if months is defined and months %}{% set _ = trends_query.append("months=" ~ months) %}{% endif %}
+{% set trends_href = "/expense/reports/trends" ~ ("?" ~ trends_query | join("&") if trends_query else "") %}
 
 <div class="flex flex-wrap gap-3">
     {% for item in [
