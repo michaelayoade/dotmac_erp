@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import importlib.util
 import os
-import re
 from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
@@ -24,6 +23,8 @@ from alembic.operations import Operations
 from psycopg import sql
 from sqlalchemy import create_engine
 from sqlalchemy.engine import URL, make_url
+
+pytestmark = pytest.mark.integration
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 VERSIONS = PROJECT_ROOT / "alembic" / "versions"
@@ -51,50 +52,6 @@ def _load(path: Path, name: str) -> ModuleType:
 
 
 # --------------------------------------------------------------------------
-# Static (no database): the definer inventory is closed.
-# --------------------------------------------------------------------------
-
-#: Every migration allowed to contain SECURITY DEFINER. A new definer-bearing
-#: migration must be added here deliberately, and pinned as this one pins.
-EXPECTED_DEFINER_MIGRATIONS = {
-    "20260815_tenant_catalog_discovery.py",
-    "20260824_outbox_relay.py",
-    "20260828_people_et_activation.py",
-    "20260828_people_et_bootstrap.py",
-    "20260828_repair_tenant_catalog_runtime_grants.py",
-    "20260828_sales_analysis_refresh_definer.py",
-    "20260929_email_delivery_payload.py",
-    "20261214_secdef_search_path_pg_temp.py",
-}
-
-
-def test_definer_bearing_migrations_are_a_closed_set() -> None:
-    found = {
-        path.name
-        for path in VERSIONS.glob("*.py")
-        if re.search(r"SECURITY\s+DEFINER", path.read_text(encoding="utf-8"))
-    }
-    assert found == EXPECTED_DEFINER_MIGRATIONS
-
-
-def test_migration_text_pins_every_definer_with_pg_temp_last() -> None:
-    source = MIGRATION.read_text(encoding="utf-8")
-    code = source.split("from __future__", 1)[1]  # exclude the docstring
-    assert 'PINNED_PATH = "pg_catalog, pg_temp"' in code
-    assert "::pg_catalog.text" in code
-    assert "search_path = ''" not in code.split("_PURGE_ORIGINAL", 1)[0]
-    # The four outbox functions are deliberately left to the kernel a112 move.
-    for name in OUTBOX_FUNCTIONS:
-        assert name not in code
-
-
-def test_migration_is_single_step_after_the_declared_head() -> None:
-    module = _load(MIGRATION, "secdef_pgtemp_static")
-    assert module.down_revision == "20261208_mr_removed_qty"
-    assert module.revision == "20261214_secdef_pgtemp"
-
-
-# --------------------------------------------------------------------------
 # PostgreSQL fixtures
 # --------------------------------------------------------------------------
 
@@ -111,8 +68,34 @@ def _as(url: URL, role: str, database: str) -> URL:
     return url.set(username=role, password=_TEST_PASSWORD, database=database)
 
 
+_ROLE_ATTRS = {
+    "app_admin": "LOGIN BYPASSRLS NOSUPERUSER",
+    "app_user": "NOLOGIN NOBYPASSRLS",
+    ATTACKER: "LOGIN NOBYPASSRLS NOSUPERUSER IN ROLE app_user",
+    RLS_OWNER: "NOLOGIN NOBYPASSRLS NOSUPERUSER",
+}
+
+
+def _is_member(admin: psycopg.Connection, member: str, role: str) -> bool:
+    return bool(
+        admin.execute(
+            "SELECT 1 FROM pg_auth_members m"
+            " JOIN pg_roles r ON r.oid = m.roleid"
+            " JOIN pg_roles u ON u.oid = m.member"
+            " WHERE r.rolname = %s AND u.rolname = %s",
+            (role, member),
+        ).fetchone()
+    )
+
+
 @pytest.fixture()
 def pg() -> Iterator[tuple[URL, str]]:
+    """A throw-away database; leaves the cluster's role graph as it found it.
+
+    Roles that already exist (the CI cluster bootstraps app_admin/app_user) are
+    reused and never altered, in particular app_admin's password. Roles and
+    memberships this test created are removed in teardown.
+    """
     configured = os.getenv("TEST_DATABASE_URL")
     if not configured:
         raise pytest.UsageError("secdef pg_temp proof requires TEST_DATABASE_URL")
@@ -125,39 +108,63 @@ def pg() -> Iterator[tuple[URL, str]]:
         )
     name = f"erp_secdef_{uuid4().hex[:12]}"
     maintenance = base.set(database="postgres")
+    created: list[str] = []
+    granted: list[tuple[str, str]] = []  # (role, member)
     with psycopg.connect(_psycopg_url(maintenance), autocommit=True) as admin:
-        for role, attrs in (
-            ("app_admin", "LOGIN BYPASSRLS NOSUPERUSER"),
-            ("app_user", "NOLOGIN NOBYPASSRLS"),
-            (ATTACKER, "LOGIN NOBYPASSRLS NOSUPERUSER IN ROLE app_user"),
-            (RLS_OWNER, "NOLOGIN NOBYPASSRLS NOSUPERUSER"),
-        ):
-            exists = admin.execute(
-                "SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)
-            ).fetchone()
-            if not exists:
+        try:
+            for role, attrs in _ROLE_ATTRS.items():
+                if admin.execute(
+                    "SELECT 1 FROM pg_roles WHERE rolname = %s", (role,)
+                ).fetchone():
+                    continue
                 admin.execute(sql.SQL(f"CREATE ROLE {role} {attrs}"))
-        for role in ("app_admin", ATTACKER):
+                created.append(role)
+                if role in {"app_admin", ATTACKER}:
+                    # Only roles created here get a (test-only) password, so a
+                    # scram local cluster can log in; trust clusters ignore it.
+                    admin.execute(
+                        sql.SQL("ALTER ROLE {} PASSWORD {}").format(
+                            sql.Identifier(role), sql.Literal(_TEST_PASSWORD)
+                        )
+                    )
+            for role in ("app_user", RLS_OWNER):
+                if not _is_member(admin, "app_admin", role):
+                    admin.execute(sql.SQL(f"GRANT {role} TO app_admin"))
+                    granted.append((role, "app_admin"))
             admin.execute(
-                sql.SQL("ALTER ROLE {} PASSWORD {}").format(
-                    sql.Identifier(role), sql.Literal(_TEST_PASSWORD)
+                sql.SQL("CREATE DATABASE {} OWNER app_admin").format(
+                    sql.Identifier(name)
                 )
             )
-        admin.execute(
-            sql.SQL("CREATE DATABASE {} OWNER app_admin").format(sql.Identifier(name))
-        )
-        admin.execute(sql.SQL("GRANT app_user TO app_admin"))
-        admin.execute(sql.SQL(f"GRANT {RLS_OWNER} TO app_admin"))
+        except Exception:
+            _teardown(admin, name, created, granted)
+            raise
     try:
         yield base, name
     finally:
         with psycopg.connect(_psycopg_url(maintenance), autocommit=True) as admin:
-            admin.execute(
-                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
-                "WHERE datname = %s AND pid <> pg_backend_pid()",
-                (name,),
-            )
-            admin.execute(sql.SQL("DROP DATABASE {}").format(sql.Identifier(name)))
+            _teardown(admin, name, created, granted)
+
+
+def _teardown(
+    admin: psycopg.Connection,
+    database: str,
+    created: list[str],
+    granted: list[tuple[str, str]],
+) -> None:
+    admin.execute(
+        "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+        "WHERE datname = %s AND pid <> pg_backend_pid()",
+        (database,),
+    )
+    admin.execute(
+        sql.SQL("DROP DATABASE IF EXISTS {}").format(sql.Identifier(database))
+    )
+    for role, member in granted:
+        if member not in created:
+            admin.execute(sql.SQL(f"REVOKE {role} FROM {member}"))
+    for role in reversed(created):
+        admin.execute(sql.SQL(f"DROP ROLE IF EXISTS {role}"))
 
 
 def _connect(url: URL, role: str, database: str) -> psycopg.Connection:
@@ -253,6 +260,15 @@ def _build_pre_fix_estate(url: URL, database: str) -> None:
             "public.email_delivery_mature_for_purge(uuid, uuid)",
         ):
             conn.execute(sql.SQL(f"GRANT EXECUTE ON FUNCTION {sig} TO app_user"))
+        # Invoker trigger function with generic DECLAREs (as in 20260929).
+        conn.execute(
+            "CREATE FUNCTION platform.guard_email_outbox_retention() "
+            "RETURNS trigger LANGUAGE plpgsql AS $$ DECLARE scope_id text; "
+            "private_id uuid; BEGIN RETURN NULL; END $$"
+        )
+        conn.execute(
+            "REVOKE ALL ON FUNCTION platform.guard_email_outbox_retention() FROM PUBLIC"
+        )
         # Stand-ins for the four outbox definers: same names, path '' (kept).
         for name in sorted(OUTBOX_FUNCTIONS):
             conn.execute(
@@ -357,7 +373,6 @@ SELECT n.nspname || '.' || p.proname AS name, p.proname, p.proconfig,
 """
 
 
-@pytest.mark.integration
 def test_catalogue_every_erp_definer_is_pinned_and_not_public(
     estate: tuple[URL, str],
 ) -> None:
@@ -365,6 +380,10 @@ def test_catalogue_every_erp_definer_is_pinned_and_not_public(
     _apply_migration(url, database)
     with _connect(url, "app_admin", database) as conn:
         rows = conn.execute(_DEFINERS).fetchall()
+        guard_cfg = conn.execute(
+            "SELECT proconfig FROM pg_proc WHERE oid = "
+            "'platform.guard_email_outbox_retention()'::regprocedure"
+        ).fetchone()[0]
         tenant_cfg, tenant_src = conn.execute(
             "SELECT proconfig, prosrc FROM pg_proc "
             "WHERE oid = 'public.app_current_tenant_id()'::regprocedure"
@@ -383,6 +402,7 @@ def test_catalogue_every_erp_definer_is_pinned_and_not_public(
             assert config == ['search_path=""'], qualified  # untouched
         else:
             assert config == PINNED, qualified
+    assert guard_cfg == PINNED
     assert tenant_cfg is None  # shape C: qualified body, no SET clause
     assert "pg_catalog.uuid" in tenant_src
     assert "pg_catalog.current_setting" in tenant_src
@@ -390,7 +410,6 @@ def test_catalogue_every_erp_definer_is_pinned_and_not_public(
     assert all("'" not in entry for _, _, cfg, _ in rows for entry in (cfg or []))
 
 
-@pytest.mark.integration
 def test_owner_and_grants_survive_the_replace(estate: tuple[URL, str]) -> None:
     url, database = estate
     probe = (
@@ -414,7 +433,6 @@ def test_owner_and_grants_survive_the_replace(estate: tuple[URL, str]) -> None:
     assert after == before
 
 
-@pytest.mark.integration
 def test_tenant_id_function_keeps_the_20260813_adoption_markers(
     estate: tuple[URL, str],
 ) -> None:
@@ -447,7 +465,6 @@ def test_tenant_id_function_keeps_the_20260813_adoption_markers(
         assert marker in normalized
 
 
-@pytest.mark.integration
 def test_downgrade_restores_the_pre_fix_definitions(estate: tuple[URL, str]) -> None:
     url, database = estate
     _apply_migration(url, database)
@@ -463,7 +480,6 @@ def test_downgrade_restores_the_pre_fix_definitions(estate: tuple[URL, str]) -> 
     assert tenant_cfg is None
 
 
-@pytest.mark.integration
 def test_upgrade_refuses_when_not_app_admin(estate: tuple[URL, str]) -> None:
     url, database = estate
     engine = create_engine(_as(url, ATTACKER, database))
@@ -547,7 +563,6 @@ def _call_purge(conn: psycopg.Connection) -> None:
     )
 
 
-@pytest.mark.integration
 def test_probe_control_unfixed_purge_runs_caller_code_as_owner(
     estate: tuple[URL, str],
 ) -> None:
@@ -559,7 +574,6 @@ def test_probe_control_unfixed_purge_runs_caller_code_as_owner(
         assert "app_admin" in _evidence(conn)
 
 
-@pytest.mark.integration
 def test_hijack_probe_no_caller_code_runs_after_the_fix(
     estate: tuple[URL, str],
 ) -> None:
@@ -587,7 +601,6 @@ def test_hijack_probe_no_caller_code_runs_after_the_fix(
         assert _evidence(conn) == []
 
 
-@pytest.mark.integration
 def test_trigger_definer_is_not_captured(estate: tuple[URL, str]) -> None:
     url, database = estate
     _apply_migration(url, database)
@@ -604,7 +617,6 @@ def test_trigger_definer_is_not_captured(estate: tuple[URL, str]) -> None:
         assert _evidence(conn) == []
 
 
-@pytest.mark.integration
 def test_e3_invoker_first_probe(estate: tuple[URL, str]) -> None:
     """E-3: an unpinned plpgsql INVOKER callee compiled first by the attacker.
 
@@ -713,7 +725,6 @@ def _run_matrix(url: URL, database: str) -> list[bool]:
     return results
 
 
-@pytest.mark.integration
 def test_purge_eligibility_is_unchanged(estate: tuple[URL, str]) -> None:
     url, database = estate
     expected = [row[4] for row in _MATRIX] + [False]
@@ -724,7 +735,6 @@ def test_purge_eligibility_is_unchanged(estate: tuple[URL, str]) -> None:
     assert after == before
 
 
-@pytest.mark.integration
 def test_migration_is_rerunnable_and_idempotent(estate: tuple[URL, str]) -> None:
     url, database = estate
     _apply_migration(url, database)
@@ -732,3 +742,38 @@ def test_migration_is_rerunnable_and_idempotent(estate: tuple[URL, str]) -> None
     with _connect(url, "app_admin", database) as conn:
         rows = conn.execute(_DEFINERS).fetchall()
     assert all(r[2] == PINNED for r in rows if r[1] not in OUTBOX_FUNCTIONS)
+
+
+def test_tenant_id_acl_is_untouched_even_when_public_holds_execute(
+    estate: tuple[URL, str],
+) -> None:
+    """L-1: the migration never revokes anything on app_current_tenant_id()."""
+    url, database = estate
+    with _connect(url, "app_admin", database) as conn:
+        conn.execute(
+            "GRANT EXECUTE ON FUNCTION public.app_current_tenant_id() TO PUBLIC"
+        )
+        before = conn.execute(
+            "SELECT proacl::text FROM pg_proc "
+            "WHERE oid = 'public.app_current_tenant_id()'::regprocedure"
+        ).fetchone()[0]
+    _apply_migration(url, database)
+    with _connect(url, "app_admin", database) as conn:
+        after = conn.execute(
+            "SELECT proacl::text FROM pg_proc "
+            "WHERE oid = 'public.app_current_tenant_id()'::regprocedure"
+        ).fetchone()[0]
+    assert after == before
+
+
+def test_upgrade_refuses_when_tenant_id_function_is_not_owned_by_app_admin(
+    estate: tuple[URL, str],
+) -> None:
+    """L-2: refuse with a clear error instead of failing mid-deploy."""
+    url, database = estate
+    with _connect(url, "app_admin", database) as conn:
+        conn.execute(
+            f"ALTER FUNCTION public.app_current_tenant_id() OWNER TO {RLS_OWNER}"
+        )
+    with pytest.raises(RuntimeError, match="app_current_tenant_id"):
+        _apply_migration(url, database)

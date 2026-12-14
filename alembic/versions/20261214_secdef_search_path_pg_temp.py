@@ -25,6 +25,9 @@ database privilege is changed; no row is read or written):
 4. ``ALTER FUNCTION rpt.refresh_sales_analysis_mv(boolean) SET search_path``
    (all three: ``pg_catalog, pg_temp``; bodies are untouched and already
    type-free and schema-qualified).
+4b. ``ALTER FUNCTION platform.guard_email_outbox_retention() SET search_path``
+   (invoker trigger function with ``text``/``uuid`` DECLAREs; hardening, since
+   no definer writes ``platform.event_outbox`` today).
 5. ISOLATED BLOCK ``_replace_app_current_tenant_id``:
    ``CREATE OR REPLACE public.app_current_tenant_id()`` fully qualified
    (``pg_catalog.uuid``, ``pg_catalog.current_setting``) with NO SET clause
@@ -40,7 +43,7 @@ kernel a112 adoption.
 
 ``CREATE OR REPLACE`` / ``ALTER FUNCTION ... SET`` keep owner and ACL. The
 revision re-asserts "no PUBLIC EXECUTE" and grants nothing. Locks are limited
-to the ``pg_proc`` rows of these six functions; ``lock_timeout`` is bounded so
+to the ``pg_proc`` rows of these functions; ``lock_timeout`` is bounded so
 a blocked replace fails fast instead of queueing behind traffic.
 
 Revision ID: 20261214_secdef_pgtemp
@@ -68,6 +71,7 @@ ORGANIZATION_IDS_SIG = "tenant_catalog.organization_ids(boolean)"
 EMPLOYMENT_TYPE_SIG = "hr.enforce_employment_type_projection()"
 SALES_MV_SIG = "rpt.refresh_sales_analysis_mv(boolean)"
 TENANT_ID_SIG = "public.app_current_tenant_id()"
+OUTBOX_GUARD_SIG = "platform.guard_email_outbox_retention()"
 
 #: (signature, search_path to restore on downgrade). ALTER-only functions.
 _ALTER_ONLY: tuple[tuple[str, str], ...] = (
@@ -78,6 +82,9 @@ _ALTER_ONLY: tuple[tuple[str, str], ...] = (
 
 #: Definers that must already exist, be SECURITY DEFINER and be app_admin-owned.
 _OWNED_DEFINERS: tuple[str, ...] = (PURGE_SIG, *(sig for sig, _ in _ALTER_ONLY))
+
+#: Non-definer functions that are replaced or pinned and so must be app_admin-owned.
+_OWNED_PLAIN: tuple[str, ...] = (TENANT_ID_SIG, OUTBOX_GUARD_SIG)
 
 _PURGE_PINNED = f"""
 CREATE OR REPLACE FUNCTION public.email_delivery_mature_for_purge(
@@ -168,8 +175,8 @@ $$
 
 
 def _replace_app_current_tenant_id() -> None:
+    # No ACL change: CREATE OR REPLACE keeps the existing grants exactly.
     op.execute(_TENANT_ID_QUALIFIED)
-    op.execute(f"REVOKE ALL ON FUNCTION {TENANT_ID_SIG} FROM PUBLIC")
 
 
 def _restore_app_current_tenant_id() -> None:
@@ -187,7 +194,7 @@ def _require_definer_prerequisites(bind: sa.Connection) -> None:
             "replacing a function under another identity would change its owner "
             "or fail midway"
         )
-    for signature in (*_OWNED_DEFINERS, TENANT_ID_SIG):
+    for signature in (*_OWNED_DEFINERS, *_OWNED_PLAIN):
         row = bind.execute(
             sa.text(
                 """
@@ -200,10 +207,11 @@ def _require_definer_prerequisites(bind: sa.Connection) -> None:
         ).first()
         if row is None:
             raise RuntimeError(f"{signature} does not exist; refusing to continue")
-        if signature in _OWNED_DEFINERS and (not row[0] or row[1] != "app_admin"):
+        if row[1] != "app_admin" or (signature in _OWNED_DEFINERS and not row[0]):
             raise RuntimeError(
-                f"{signature} drifted: expected SECURITY DEFINER owned by "
-                f"app_admin, found definer={row[0]!r} owner={row[1]!r}"
+                f"{signature} drifted: expected owner app_admin"
+                f"{' and SECURITY DEFINER' if signature in _OWNED_DEFINERS else ''}"
+                f", found definer={row[0]!r} owner={row[1]!r}"
             )
 
 
@@ -221,6 +229,8 @@ def upgrade() -> None:
     for signature, _ in _ALTER_ONLY:
         op.execute(f"ALTER FUNCTION {signature} SET search_path = {PINNED_PATH}")
         op.execute(f"REVOKE ALL ON FUNCTION {signature} FROM PUBLIC")
+    # Invoker trigger function with generic DECLARE types (E-3 hardening).
+    op.execute(f"ALTER FUNCTION {OUTBOX_GUARD_SIG} SET search_path = {PINNED_PATH}")
     _replace_app_current_tenant_id()
 
 
@@ -235,4 +245,5 @@ def downgrade() -> None:
     op.execute(f"REVOKE ALL ON FUNCTION {PURGE_SIG} FROM PUBLIC")
     for signature, original_path in _ALTER_ONLY:
         op.execute(f"ALTER FUNCTION {signature} SET search_path = {original_path}")
+    op.execute(f"ALTER FUNCTION {OUTBOX_GUARD_SIG} RESET search_path")
     _restore_app_current_tenant_id()
