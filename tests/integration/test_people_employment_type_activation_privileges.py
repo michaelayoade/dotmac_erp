@@ -225,7 +225,7 @@ def test_app_user_has_only_the_compatibility_projector_surface(
         assert function_contract == (
             "app_admin",
             True,
-            ["search_path=pg_catalog"],
+            ["search_path=pg_catalog, pg_temp"],
         )
         assert not connection.scalar(
             text(

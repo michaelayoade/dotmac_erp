@@ -468,7 +468,7 @@ def test_email_delivery_table_has_forced_rls_and_minimal_app_grants(engine) -> N
         assert definer == (
             "app_admin",
             True,
-            ["search_path=pg_catalog"],
+            ["search_path=pg_catalog, pg_temp"],
             True,
         )
         definer_acl = connection.execute(
