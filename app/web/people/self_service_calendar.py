@@ -500,11 +500,8 @@ def personal_event_detail(
     context.update(
         {
             "event": event,
-            "active_participants": [
-                item
-                for item in event.participants
-                if item.membership_status == ParticipantMembershipStatus.ACTIVE.value
-            ],
+            "participant_page": OrganizationCalendarService.participant_page(event),
+            "participant_page_url": f"/people/self/calendar/events/{event_id}/participants",
             "is_personal": event.event_scope == CalendarEventScope.PERSONAL.value,
             "is_owner": event.created_by_id == auth.person_id,
             "created": request.query_params.get("created") == "1",
@@ -529,6 +526,22 @@ def personal_event_detail(
     return templates.TemplateResponse(
         request, "people/self/calendar/detail.html", context
     )
+
+
+@router.get("/events/{event_id}/participants", response_class=JSONResponse)
+def personal_event_participants(
+    event_id: uuid.UUID,
+    page: int = Query(default=1, ge=1),
+    q: str = Query(default="", max_length=100),
+    auth: WebAuthContext = Depends(require_my_calendar_access),
+    db: Session = Depends(get_db_for_org),
+):
+    service = OrganizationCalendarService(db, auth.organization_id)
+    try:
+        event = service.get_visible_event_for_person(event_id, auth.person_id)
+    except CalendarError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return service.participant_page(event, page=page, search=q)
 
 
 def _owned_personal_event(

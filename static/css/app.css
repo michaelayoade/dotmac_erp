@@ -6758,6 +6758,11 @@ a.stat-hero-link:active { transform: scale(0.98); }
     border-left-color: rgb(139 92 246 / var(--tw-border-opacity, 1));
 }
 
+.border-t-violet-600 {
+    --tw-border-opacity: 1;
+    border-top-color: rgb(124 58 237 / var(--tw-border-opacity, 1));
+}
+
 .bg-accent-50 {
     --tw-bg-opacity: 1;
     background-color: rgb(255 251 235 / var(--tw-bg-opacity, 1));
@@ -11781,6 +11786,11 @@ a.stat-hero-link:active { transform: scale(0.98); }
 .dark\:border-yellow-800:is(.dark *) {
     --tw-border-opacity: 1;
     border-color: rgb(133 77 14 / var(--tw-border-opacity, 1));
+}
+
+.dark\:border-t-violet-400:is(.dark *) {
+    --tw-border-opacity: 1;
+    border-top-color: rgb(167 139 250 / var(--tw-border-opacity, 1));
 }
 
 .dark\:bg-accent-900\/20:is(.dark *) {
