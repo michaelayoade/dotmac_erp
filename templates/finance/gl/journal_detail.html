@@ -317,7 +317,7 @@
 
     {# Reference Documents - if entry is linked to source documents #}
     {% if entry.source_document_type and entry.source_document_id %}
-    <div class="card">
+    <div class="card p-4 sm:p-6">
         <h3 class="mb-3 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
             {{ icon_svg("link", "h-4 w-4") }}
             Source Document
@@ -371,7 +371,7 @@
 
     {# Audit Trail - Collapsible #}
     {% if entry.created_at or entry.updated_at or entry.posted_at %}
-    <div class="card print:hidden" x-data="{ expanded: false }">
+    <div class="card p-4 sm:p-6 print:hidden" x-data="{ expanded: false }">
         <button type="button"
                 @click="expanded = !expanded"
                 class="flex w-full items-center justify-between text-left">
