@@ -48,6 +48,7 @@ def definitions(
     request: Request,
     department_id: str | None = None,
     include_inactive: bool = False,
+    page: int = Query(default=1, ge=1, le=100_000),
     auth: WebAuthContext = Depends(require_kpi_read),
     db: Session = Depends(get_db_for_org),
 ):
@@ -58,6 +59,7 @@ def definitions(
         db,
         department_id=department_id,
         include_inactive=include_inactive,
+        page=page,
     )
 
 

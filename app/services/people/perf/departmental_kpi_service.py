@@ -226,12 +226,34 @@ class DepartmentalKPIService:
             ).all()
         )
 
+    def count_configurations(
+        self,
+        org_id: UUID,
+        *,
+        department_id: UUID | None = None,
+        include_inactive: bool = False,
+    ) -> int:
+        query = (
+            select(func.count())
+            .select_from(DepartmentPerformanceTemplate)
+            .where(DepartmentPerformanceTemplate.organization_id == org_id)
+        )
+        if department_id:
+            query = query.where(
+                DepartmentPerformanceTemplate.department_id == department_id
+            )
+        if not include_inactive:
+            query = query.where(DepartmentPerformanceTemplate.is_active.is_(True))
+        return self.db.scalar(query) or 0
+
     def list_configurations(
         self,
         org_id: UUID,
         *,
         department_id: UUID | None = None,
         include_inactive: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
     ) -> list[DepartmentPerformanceTemplate]:
         query = (
             select(DepartmentPerformanceTemplate)
@@ -249,16 +271,14 @@ class DepartmentalKPIService:
             )
         if not include_inactive:
             query = query.where(DepartmentPerformanceTemplate.is_active.is_(True))
-        return list(
-            self.db.scalars(
-                query.order_by(
-                    DepartmentPerformanceTemplate.department_id,
-                    DepartmentPerformanceTemplate.kpi_name,
-                )
-            )
-            .unique()
-            .all()
+        query = query.order_by(
+            DepartmentPerformanceTemplate.department_id,
+            DepartmentPerformanceTemplate.kpi_name,
+            DepartmentPerformanceTemplate.template_id,
         )
+        if limit is not None:
+            query = query.limit(limit).offset(offset)
+        return list(self.db.scalars(query).unique().all())
 
     def configuration_health(
         self,
@@ -824,13 +844,15 @@ class DepartmentalKPIService:
                 totals[candidate_id] += configuration.weightage
         assigned_totals = list(totals.values())
         average = self._average(assigned_totals) or Decimal("0.00")
+        complete_count = sum(total == Decimal("100.00") for total in assigned_totals)
         return {
             "total": average,
             "minimum": min(assigned_totals) if assigned_totals else Decimal("0.00"),
             "maximum": max(assigned_totals) if assigned_totals else Decimal("0.00"),
             "employee_count": len(assigned_totals),
+            "complete_count": complete_count,
             "is_complete": bool(assigned_totals)
-            and all(total == Decimal("100.00") for total in assigned_totals),
+            and complete_count == len(assigned_totals),
         }
 
     def _employees_for_config(

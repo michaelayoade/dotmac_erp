@@ -73,6 +73,16 @@ def test_workspace_uses_semantic_kpi_sections() -> None:
     assert "health_by_template" in definitions
 
 
+def test_weight_coverage_table_precedes_paginated_definitions() -> None:
+    definitions = _read("templates/people/perf/departmental_kpi/configurations.html")
+    assert definitions.index('id="weight-coverage-heading"') < definitions.index(
+        'id="results-container"'
+    )
+    for label in ("Department", "Coverage", "Lowest–highest", "Status"):
+        assert f">{label}</th>" in definitions
+    assert "summary.complete_count" in definitions
+
+
 def test_measurement_queue_exposes_operational_states_and_actions() -> None:
     template = _read("templates/people/perf/departmental_kpi/measurements.html")
     for label in (
