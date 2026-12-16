@@ -3,6 +3,7 @@
 from decimal import Decimal
 from datetime import date
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import uuid4
 
@@ -26,6 +27,45 @@ def test_higher_is_better_score_is_capped() -> None:
         target_value=Decimal("100"),
         direction="HIGHER_IS_BETTER",
     ) == Decimal("75.00")
+
+
+def test_weight_summary_counts_staff_at_exactly_100_percent() -> None:
+    department_id, org_id = uuid4(), uuid4()
+    first, second, third = uuid4(), uuid4(), uuid4()
+    service = DepartmentalKPIService(MagicMock())
+    service.list_configurations = MagicMock(
+        return_value=[
+            SimpleNamespace(
+                effective_start=None,
+                effective_end=None,
+                assignment_scope="DEPARTMENT",
+                designation_id=None,
+                position_id=None,
+                employee_id=None,
+                weightage=Decimal("70"),
+            ),
+            SimpleNamespace(
+                effective_start=None,
+                effective_end=None,
+                assignment_scope="EMPLOYEE",
+                designation_id=None,
+                position_id=None,
+                employee_id=first,
+                weightage=Decimal("30"),
+            ),
+        ]
+    )
+    service._employee_ids_for_scope = MagicMock(
+        side_effect=[{first, second, third}, {first, second, third}, {first}]
+    )
+
+    summary = service.weight_summary(org_id, department_id)
+
+    assert summary["employee_count"] == 3
+    assert summary["complete_count"] == 1
+    assert summary["minimum"] == Decimal("70")
+    assert summary["maximum"] == Decimal("100")
+    assert summary["is_complete"] is False
 
 
 def test_lower_is_better_score_rewards_values_at_or_below_target() -> None:

@@ -15,12 +15,47 @@
         <button type="submit" class="btn btn-secondary">Filter</button>
     </form>
     <p class="text-sm text-slate-600 dark:text-slate-300">Reusable departmental definitions prepare employee KPI assignments. Health flags missing targets, unsupported sources, incomplete weights and inactive effective periods.</p>
+    <section class="card overflow-hidden" aria-labelledby="weight-coverage-heading">
+        <div class="flex flex-wrap items-start justify-between gap-3 p-5">
+            <div><h2 id="weight-coverage-heading" class="text-lg font-semibold text-slate-900 dark:text-white">KPI weight coverage</h2><p class="mt-1 text-sm text-slate-600 dark:text-slate-300">Each employee should have exactly 100% of KPI weight assigned.</p></div>
+            <span class="text-xs text-slate-500 dark:text-slate-400">Active assignments today</span>
+        </div>
+        <div class="table-container"><table class="table min-w-full"><thead><tr><th scope="col">Department</th><th scope="col">Coverage</th><th scope="col">Lowest–highest</th><th scope="col">Status</th></tr></thead><tbody>
+            {% for department in departments %}{% set summary = weight_summaries.get(department.department_id) %}{% set needs_review = summary.employee_count - summary.complete_count %}
+            <tr><td class="font-medium text-slate-900 dark:text-white">{{ department.department_name }}</td><td>{% if summary.employee_count %}{{ summary.complete_count }} / {{ summary.employee_count }} staff at 100%{% else %}0 staff{% endif %}</td><td class="font-mono tabular-nums">{% if summary.employee_count %}{{ summary.minimum | format_number(1) }}–{{ summary.maximum | format_number(1) }}%{% else %}—{% endif %}</td><td>{% if not summary.employee_count %}<span class="inline-block rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">No staff to assess</span>{% elif needs_review %}<span class="inline-block rounded-full bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-700 dark:bg-amber-900/30 dark:text-amber-300">{{ needs_review }} staff need review</span>{% else %}<span class="inline-block rounded-full bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">All staff complete</span>{% endif %}</td></tr>
+            {% else %}<tr><td colspan="4" class="p-5 text-sm text-slate-500 dark:text-slate-400">No departments to assess.</td></tr>{% endfor %}
+        </tbody></table></div>
+    </section>
     <div id="results-container" class="card overflow-hidden">
         <div class="table-container"><table class="table min-w-full"><thead><tr><th scope="col">KPI definition</th><th scope="col">Department / scope</th><th scope="col" class="text-right">Target</th><th scope="col" class="text-right">Weight</th><th scope="col">Frequency / source</th><th scope="col">Health</th><th scope="col" class="text-center">Status</th></tr></thead><tbody>
         {% for config in configurations %}{% set health = health_by_template.get(config.template_id, {}) %}<tr class="group"><td><a href="/people/perf/kpi-dashboard/configurations/{{ config.template_id }}" class="font-medium text-violet-600 hover:text-violet-700 dark:text-violet-400">{{ config.kpi_name }}</a><div class="font-mono text-xs text-slate-500">{{ config.kpi_code }}</div></td><td>{{ config.department.department_name }}<div class="text-xs text-slate-500">{{ config.assignment_scope | replace('_', ' ') | title }}{% if config.employee %} · {{ config.employee.full_name }}{% elif config.designation %} · {{ config.designation.designation_name }}{% elif config.position %} · {{ config.position.position_name }}{% endif %}</div></td><td class="text-right font-mono tabular-nums">{{ config.target_value | format_number(2) }} {{ config.unit_of_measure if config.unit_of_measure else '' }}</td><td class="text-right font-mono tabular-nums">{{ config.weightage }}%</td><td>{{ config.frequency | replace('_', ' ') | title }}<div class="font-mono text-xs text-slate-500">{{ config.metric_source_key if config.metric_source_key else 'Manual entry' }}</div></td><td>{% if health.ready %}<span class="text-emerald-700 dark:text-emerald-300">Ready</span>{% else %}<ul class="space-y-1 text-xs text-amber-700 dark:text-amber-300">{% for issue in health.issues %}<li>{{ issue }}</li>{% endfor %}</ul>{% endif %}<div class="mt-1 text-xs text-slate-500">{{ health.employee_count if health.employee_count is not none else 0 }} employees · {{ health.record_count if health.record_count is not none else 0 }} records</div></td><td class="text-center">{{ status_badge('ACTIVE' if config.is_active else 'INACTIVE', 'sm') }}</td></tr>
         {% else %}<tr><td colspan="7" class="p-0">{{ empty_state("No KPI definitions", "Create the first reusable KPI definition for a department.", cta_text="New KPI definition", cta_href="/people/perf/kpi-dashboard/configurations/new") }}</td></tr>{% endfor %}
         </tbody></table></div>
+        <nav aria-label="KPI definition pages" class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 p-4 dark:border-slate-700">
+            <p class="text-sm text-slate-500 dark:text-slate-400">Page {{ page }} of {{ total_pages }} · {{ total }} definitions</p>
+            <div class="flex gap-2">
+                {% if previous_url %}<a href="{{ previous_url }}" hx-get="{{ previous_url }}" hx-target="#results-container" hx-select="#results-container" hx-swap="outerHTML" hx-push-url="true" hx-indicator="#definition-loading" class="btn btn-secondary">Previous</a>{% endif %}
+                {% if next_url %}<a href="{{ next_url }}" hx-get="{{ next_url }}" hx-target="#results-container" hx-select="#results-container" hx-swap="outerHTML" hx-push-url="true" hx-indicator="#definition-loading" class="btn btn-secondary">Next</a>{% endif %}
+            </div>
+        </nav>
     </div>
-    <section class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">{% for department in departments %}{% set summary = weight_summaries.get(department.department_id) %}<div class="card p-4"><h2 class="font-medium text-slate-900 dark:text-white">{{ department.department_name }}</h2><p class="mt-2 font-mono text-xl font-bold">{{ summary.total | format_number(1) }}%</p><p class="text-xs text-slate-500">Average assigned weight · {{ summary.minimum | format_number(1) }}–{{ summary.maximum | format_number(1) }}%</p><p class="text-xs {{ 'text-emerald-600' if summary.is_complete else 'text-amber-600' }}">{{ 'All staff weighting complete' if summary.is_complete else 'Review staff assignment totals' }}</p></div>{% endfor %}</section>
+    <div id="definition-loading" class="htmx-indicator flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300" role="status" aria-live="polite"><span class="h-4 w-4 animate-spin rounded-full border-2 border-violet-500 border-t-transparent" aria-hidden="true"></span> Loading definitions…</div>
+    <p id="definition-page-error" class="hidden rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-800 dark:bg-rose-950 dark:text-rose-300" role="alert">Could not load this page. Please try again.</p>
 </div>
+{% endblock %}
+{% block extra_scripts %}
+<script>
+(() => {
+    const error = document.getElementById('definition-page-error');
+    const isPageRequest = (event) => event.detail?.elt?.closest('#results-container a[hx-get]');
+    document.body.addEventListener('htmx:beforeRequest', (event) => {
+        if (isPageRequest(event)) error.classList.add('hidden');
+    });
+    for (const name of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.body.addEventListener(name, (event) => {
+            if (isPageRequest(event)) error.classList.remove('hidden');
+        });
+    }
+})();
+</script>
 {% endblock %}
