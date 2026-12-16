@@ -541,11 +541,8 @@ def event_detail(
         {
             "active_page": "calendar",
             "event": event,
-            "active_participants": [
-                item
-                for item in event.participants
-                if item.membership_status == ParticipantMembershipStatus.ACTIVE.value
-            ],
+            "participant_page": service.participant_page(event),
+            "participant_page_url": f"/people/calendar/events/{event_id}/participants",
             "can_edit": _can_manage_own(
                 auth,
                 event,
@@ -579,6 +576,22 @@ def event_detail(
         }
     )
     return templates.TemplateResponse(request, "admin/calendar/detail.html", context)
+
+
+@router.get("/events/{event_id}/participants", response_class=JSONResponse)
+def event_participants(
+    event_id: uuid.UUID,
+    page: int = Query(default=1, ge=1),
+    q: str = Query(default="", max_length=100),
+    auth: WebAuthContext = Depends(require_any_web_permission(READ_PERMISSIONS)),
+    db: Session = Depends(get_db_for_org),
+):
+    service = OrganizationCalendarService(db, auth.organization_id)
+    try:
+        event = service.get_event(event_id)
+    except CalendarError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return service.participant_page(event, page=page, search=q)
 
 
 @router.get("/events/{event_id}/edit", response_class=HTMLResponse)

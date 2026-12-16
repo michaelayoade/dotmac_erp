@@ -4,6 +4,14 @@
    ============================================================================ */
 
 @layer components {
+    .calendar-event-form {
+        color-scheme: light;
+    }
+
+    .dark .calendar-event-form {
+        color-scheme: dark;
+    }
+
     .form-label {
         display: block;
         font-size: 12px;

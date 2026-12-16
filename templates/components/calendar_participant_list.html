@@ -1,0 +1,37 @@
+<section class="card p-6" x-data='calendarParticipantList({{ participant_page | tojson }}, {{ participant_page_url | tojson }})'>
+    <div class="flex flex-wrap items-center justify-between gap-3">
+        <h2 class="text-base font-semibold text-slate-900 dark:text-white">Participants</h2>
+        <span class="text-xs text-slate-500 dark:text-slate-400" aria-live="polite" x-text="total + ' total'"></span>
+    </div>
+    <label class="mt-4 block text-sm font-medium text-slate-700 dark:text-slate-300" for="event-participant-search">Find a participant</label>
+    <input id="event-participant-search" type="search" class="form-input mt-2 bg-white dark:bg-slate-900" placeholder="Search name or email" x-model="query" @input.debounce.300ms="loadPage(1)">
+    <div class="relative mt-4 min-h-16" :aria-busy="loading.toString()">
+        <div class="grid gap-2 sm:grid-cols-2">
+            <template x-for="participant in items" :key="participant.id">
+                <div class="min-w-0 rounded-lg border border-slate-100 bg-slate-50 px-3 py-3 dark:border-slate-700 dark:bg-slate-800">
+                    <p class="truncate text-sm font-medium text-slate-800 dark:text-slate-200" :title="participant.name">
+                        <span x-text="participant.name"></span>
+                        <span x-show="participant.is_owner" class="text-xs font-normal text-violet-600 dark:text-violet-300">Owner</span>
+                    </p>
+                    <p class="truncate text-xs text-slate-500 dark:text-slate-400" :title="participant.email" x-text="participant.email"></p>
+                </div>
+            </template>
+        </div>
+        <p class="py-6 text-sm text-slate-500 dark:text-slate-400" x-show="!items.length && !loading" x-text="query ? 'No matching participants.' : 'No active participants.'" x-cloak></p>
+        <div class="absolute inset-0 flex items-center justify-center rounded-lg bg-white/70 dark:bg-slate-900/70" x-show="loading" x-cloak role="status" aria-label="Loading participants">
+            <span class="h-6 w-6 animate-spin rounded-full border-2 border-violet-200 border-t-violet-600 dark:border-slate-600 dark:border-t-violet-400" aria-hidden="true"></span>
+            <span class="ml-3 text-sm font-medium text-slate-700 dark:text-slate-200">Loading participants...</span>
+        </div>
+    </div>
+    <nav class="mt-5 flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4 dark:border-slate-700" aria-label="Participant pages" x-show="totalPages > 1" x-cloak>
+        <span class="text-sm text-slate-500 dark:text-slate-400" aria-live="polite" x-text="'Page ' + page + ' of ' + totalPages"></span>
+        <div class="flex gap-2">
+            <button type="button" class="btn btn-secondary" @click="loadPage(page - 1)" :disabled="loading || page <= 1">Previous</button>
+            <button type="button" class="btn btn-secondary" @click="loadPage(page + 1)" :disabled="loading || page >= totalPages">Next</button>
+        </div>
+    </nav>
+    <div class="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700 dark:border-rose-800 dark:bg-rose-900/20 dark:text-rose-300" x-show="error" x-cloak role="alert">
+        <span x-text="error"></span>
+        <button type="button" class="ml-2 font-semibold underline" @click="loadPage(requestedPage)">Retry</button>
+    </div>
+</section>

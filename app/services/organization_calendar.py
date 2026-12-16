@@ -35,6 +35,7 @@ from app.services.notification import NotificationService
 DEFAULT_TIMEZONE = "Africa/Lagos"
 MAX_REMINDERS = 3
 MAX_PARTICIPANTS = 1000
+PARTICIPANTS_PAGE_SIZE = 20
 CALENDAR_ELIGIBLE_STATUSES = (EmployeeStatus.ACTIVE, EmployeeStatus.ON_LEAVE)
 _HEX_COLOR = re.compile(r"^#[0-9A-Fa-f]{6}$")
 UTC = timezone.utc
@@ -416,6 +417,46 @@ class OrganizationCalendarService:
         if event is None:
             raise CalendarNotFoundError("Calendar event was not found.")
         return event
+
+    @staticmethod
+    def participant_page(
+        event: OrganizationCalendarEvent, *, page: int = 1, search: str = ""
+    ) -> dict:
+        """Return one stable page of active participants for a visible event."""
+        query = search.strip().casefold()
+        participants = sorted(
+            (
+                item
+                for item in event.participants
+                if item.membership_status == ParticipantMembershipStatus.ACTIVE.value
+                and (
+                    not query
+                    or query in item.participant_name.casefold()
+                    or query in item.participant_email.casefold()
+                )
+            ),
+            key=lambda item: (item.participant_name.casefold(), str(item.person_id)),
+        )
+        total = len(participants)
+        total_pages = max(
+            1, (total + PARTICIPANTS_PAGE_SIZE - 1) // PARTICIPANTS_PAGE_SIZE
+        )
+        current_page = min(max(page, 1), total_pages)
+        start = (current_page - 1) * PARTICIPANTS_PAGE_SIZE
+        return {
+            "items": [
+                {
+                    "id": str(item.participant_id),
+                    "name": item.participant_name,
+                    "email": item.participant_email,
+                    "is_owner": item.person_id == event.created_by_id,
+                }
+                for item in participants[start : start + PARTICIPANTS_PAGE_SIZE]
+            ],
+            "page": current_page,
+            "total": total,
+            "total_pages": total_pages,
+        }
 
     def _dynamic_target_exists(self, person_id: uuid.UUID):
         return exists().where(
