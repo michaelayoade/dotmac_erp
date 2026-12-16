@@ -2315,6 +2315,14 @@ video {
         }
     }
 
+.calendar-event-form {
+        color-scheme: light;
+    }
+
+.dark .calendar-event-form {
+        color-scheme: dark;
+    }
+
 .form-label {
         display: block;
         font-size: 12px;
@@ -12225,6 +12233,10 @@ a.stat-hero-link:active { transform: scale(0.98); }
 
 .dark\:bg-slate-800\/80:is(.dark *) {
     background-color: rgb(30 41 59 / 0.8);
+}
+
+.dark\:bg-slate-800\/95:is(.dark *) {
+    background-color: rgb(30 41 59 / 0.95);
 }
 
 .dark\:bg-slate-900:is(.dark *) {
