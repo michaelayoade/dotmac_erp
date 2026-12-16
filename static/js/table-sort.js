@@ -1,8 +1,7 @@
 /**
  * Table column sorting — works with compact_filters and live_search forms.
  *
- * Clickable <th data-sort-column="..."> headers update hidden form inputs
- * named "sort" and "sort_dir", then trigger the HTMX search/filter cycle.
+ * Header buttons update the GET filter form's sort inputs and submit it.
  */
 (function () {
   // On page load, pre-populate hidden sort inputs from URL query params
@@ -11,9 +10,17 @@
     var params = new URLSearchParams(window.location.search);
     var sort = params.get("sort");
     var sortDir = params.get("sort_dir");
-    if (!sort) return;
+    document.querySelectorAll('[data-live-search] form[method="get"]').forEach(function (form) {
+      var limit = params.get("limit");
+      if (limit && !form.querySelector('input[name="limit"]')) {
+        var limitInput = document.createElement("input");
+        limitInput.type = "hidden";
+        limitInput.name = "limit";
+        limitInput.value = limit;
+        form.appendChild(limitInput);
+      }
+      if (!sort) return;
 
-    document.querySelectorAll("form[hx-get], form[action]").forEach(function (form) {
       var sortInput = form.querySelector('input[name="sort"]');
       var dirInput  = form.querySelector('input[name="sort_dir"]');
 
@@ -42,16 +49,12 @@
   }
 
   document.addEventListener("click", function (e) {
-    var th = e.target.closest("th[data-sort-column]");
-    if (!th) return;
+    var button = e.target.closest("button[data-sort-column]");
+    if (!button) return;
 
-    var column = th.getAttribute("data-sort-column");
-    // Find the nearest form (compact_filters or live_search)
-    var card = th.closest("#results-container")
-      || th.closest(".page-enter")
-      || th.closest("main");
-    if (!card) return;
-    var form = card.querySelector("form[hx-get], form[action]");
+    var column = button.getAttribute("data-sort-column");
+    var page = button.closest(".page-enter") || button.closest("main") || document;
+    var form = page.querySelector('[data-live-search] form[method="get"]');
     if (!form) return;
 
     // Read current sort state from the form
@@ -80,12 +83,7 @@
     sortInput.value = column;
     dirInput.value  = newDir;
 
-    // Trigger HTMX request — the search input has hx-include="closest form"
-    var htmxEl = form.querySelector("[hx-get]");
-    if (htmxEl && window.htmx) {
-      htmx.trigger(htmxEl, "search");
-    } else {
-      form.submit();
-    }
+    // Submit through the form so HTMX or the normal GET fallback can handle it.
+    form.requestSubmit();
   });
 })();

@@ -1459,15 +1459,16 @@ if (typeof window.searchAutosuggest === 'undefined') {
 {% set arrow_up   = "opacity-100" if (is_active and current_dir == "asc") else "opacity-30" %}
 {% set arrow_down = "opacity-100" if (is_active and current_dir == "desc") else "opacity-30" %}
 {% set aria_sort_val = ("ascending" if current_dir == "asc" else "descending") if is_active else "none" %}
-<th scope="col" data-sort-column="{{ column }}" aria-sort="{{ aria_sort_val }}"
-    class="cursor-pointer select-none hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors {{ class }}" {{ extra_attrs }}>
-  <span class="inline-flex items-center gap-1">
+<th scope="col" aria-sort="{{ aria_sort_val }}" class="{{ class }}" {{ extra_attrs }}>
+  <button type="button" data-sort-column="{{ column }}"
+          aria-label="Sort by {{ label }} {{ 'descending' if is_active and current_dir == 'asc' else 'ascending' }}"
+          class="inline-flex items-center gap-1 rounded hover:text-teal-600 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-600 dark:hover:text-teal-400">
     {{ label }}
     <span class="inline-flex flex-col -space-y-1 text-xs leading-none text-slate-400 dark:text-slate-500" aria-hidden="true">
       <span class="{{ arrow_up }}">▲</span>
       <span class="{{ arrow_down }}">▼</span>
     </span>
-  </span>
+  </button>
 </th>
 {% endmacro %}
 

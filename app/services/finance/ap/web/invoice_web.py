@@ -145,8 +145,13 @@ class InvoiceWebService:
             "created_at": SupplierInvoice.created_at,
             "invoice_date": SupplierInvoice.invoice_date,
             "invoice_number": SupplierInvoice.invoice_number,
-            "supplier_name": Supplier.legal_name,
+            "supplier_name": func.coalesce(
+                func.nullif(Supplier.trading_name, ""), Supplier.legal_name
+            ),
             "total_amount": SupplierInvoice.total_amount,
+            "purpose": func.coalesce(SupplierInvoice.purpose, ""),
+            "tax_amount": SupplierInvoice.tax_amount,
+            "balance_due": SupplierInvoice.balance_due,
             "status": SupplierInvoice.status,
         }
         sorted_stmt = apply_sort(
@@ -155,7 +160,7 @@ class InvoiceWebService:
             sort_dir,
             invoice_sort_map,
             default=SupplierInvoice.created_at.desc(),
-        )
+        ).order_by(SupplierInvoice.invoice_id)
 
         # Add Supplier to the result columns so we get (SupplierInvoice, Supplier) tuples
         invoices = db.execute(
@@ -285,6 +290,11 @@ class InvoiceWebService:
             "end_date": end_date,
             "sort": sort,
             "sort_dir": sort_dir,
+            "list_url": (
+                "/finance/ap/credit-notes"
+                if invoice_type == SupplierInvoiceType.CREDIT_NOTE
+                else "/finance/ap/invoices"
+            ),
             "page": page,
             "limit": limit,
             "offset": offset,
