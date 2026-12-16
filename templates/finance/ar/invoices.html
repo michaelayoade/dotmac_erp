@@ -96,9 +96,9 @@
                             {{ sortable_th("Invoice #", "invoice_number", sort, sort_dir) }}
                             {{ sortable_th("Customer", "customer_name", sort, sort_dir) }}
                             {{ sortable_th("Amount", "total_amount", sort, sort_dir, class="text-right") }}
-                            <th scope="col">Purpose</th>
-                            <th scope="col" class="text-right hidden md:table-cell">Tax</th>
-                            <th scope="col" class="text-right">Balance</th>
+                            {{ sortable_th("Purpose", "purpose", sort, sort_dir) }}
+                            {{ sortable_th("Tax", "tax_amount", sort, sort_dir, class="text-right hidden md:table-cell") }}
+                            {{ sortable_th("Balance", "balance_due", sort, sort_dir, class="text-right") }}
                             {{ sortable_th("Status", "status", sort, sort_dir, class="text-center") }}
                             <th scope="col" class="text-right">Actions</th>
                         </tr>

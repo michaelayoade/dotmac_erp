@@ -143,8 +143,13 @@ class InvoiceWebService:
             "created_at": Invoice.created_at,
             "invoice_date": Invoice.invoice_date,
             "invoice_number": Invoice.invoice_number,
-            "customer_name": Customer.legal_name,
+            "customer_name": func.coalesce(
+                func.nullif(Customer.trading_name, ""), Customer.legal_name
+            ),
             "total_amount": Invoice.total_amount,
+            "purpose": func.coalesce(Invoice.purpose, ""),
+            "tax_amount": Invoice.tax_amount,
+            "balance_due": Invoice.balance_due,
             "status": Invoice.status,
         }
         order_col = order_map.get(sort or "", Invoice.created_at)
@@ -152,7 +157,7 @@ class InvoiceWebService:
 
         invoices = db.execute(
             query.add_columns(Customer)
-            .order_by(order_expr, Invoice.invoice_date.desc())
+            .order_by(order_expr, Invoice.invoice_date.desc(), Invoice.invoice_id)
             .limit(limit)
             .offset(offset)
         ).all()
