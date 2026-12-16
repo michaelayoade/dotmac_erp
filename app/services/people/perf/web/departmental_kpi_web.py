@@ -358,14 +358,25 @@ class DepartmentalKPIWebService:
         *,
         department_id: str | None,
         include_inactive: bool,
+        page: int,
     ) -> HTMLResponse:
         org_id = UUID(str(auth.organization_id))
         service = DepartmentalKPIService(db)
         selected_department = _uuid(department_id)
+        per_page = 25
+        total = service.count_configurations(
+            org_id,
+            department_id=selected_department,
+            include_inactive=include_inactive,
+        )
+        total_pages = max(1, (total + per_page - 1) // per_page)
+        page = min(page, total_pages)
         configurations = service.list_configurations(
             org_id,
             department_id=selected_department,
             include_inactive=include_inactive,
+            limit=per_page,
+            offset=(page - 1) * per_page,
         )
         weight_summaries = {
             department.department_id: service.weight_summary(
@@ -382,6 +393,19 @@ class DepartmentalKPIWebService:
         context.update(
             {
                 "configurations": configurations,
+                "page": page,
+                "total_pages": total_pages,
+                "total": total,
+                "previous_url": self._definition_page_url(
+                    selected_department, include_inactive, page - 1
+                )
+                if page > 1
+                else None,
+                "next_url": self._definition_page_url(
+                    selected_department, include_inactive, page + 1
+                )
+                if page < total_pages
+                else None,
                 "departments": service.list_departments(org_id),
                 "selected_department_id": selected_department,
                 "include_inactive": include_inactive,
@@ -395,6 +419,16 @@ class DepartmentalKPIWebService:
         )
         return templates.TemplateResponse(
             request, "people/perf/departmental_kpi/configurations.html", context
+        )
+
+    @staticmethod
+    def _definition_page_url(
+        department_id: UUID | None, include_inactive: bool, page: int
+    ) -> str:
+        return (
+            "/people/perf/kpi-dashboard/definitions"
+            f"?department_id={department_id or ''}"
+            f"&include_inactive={str(include_inactive).lower()}&page={page}"
         )
 
     @staticmethod
