@@ -28,8 +28,8 @@
         <div class="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs text-amber-900 dark:text-amber-200">{% if configuration_health.incomplete_weights %}<span>{{ configuration_health.incomplete_weights }} incomplete weight sets</span>{% endif %}{% if configuration_health.unsupported_sources %}<span>{{ configuration_health.unsupported_sources }} unsupported sources</span>{% endif %}{% if configuration_health.not_instantiated %}<span>{{ configuration_health.not_instantiated }} not instantiated</span>{% endif %}</div>
     </section>
     {% endif %}
-    <section class="card p-6" aria-labelledby="kpi-heading">
-        <div class="flex flex-wrap items-start justify-between gap-4">
+    <section class="card overflow-hidden" aria-labelledby="kpi-heading">
+        <div class="flex flex-wrap items-start justify-between gap-4 p-6">
             <div>
                 <h2 id="kpi-heading" class="font-display text-xl font-semibold text-slate-900 dark:text-white">KPIs &amp; Goals — Overview</h2>
                 <p class="mt-2 text-sm text-slate-600 dark:text-slate-300">Review KPI health, employee follow-up, measurement coverage and department comparison from one reporting period.</p>
@@ -37,30 +37,61 @@
             </div>
             <div class="flex flex-wrap gap-2">
                 {% if can_manage_kpi_configurations %}<a class="btn btn-primary" href="/people/perf/kpi-dashboard/configurations/new">New KPI definition</a>{% endif %}
-                {% if can_view_definitions %}<a class="btn btn-secondary" href="/people/perf/kpi-dashboard/definitions">KPI definitions</a>{% endif %}
-                {% if can_view_assignments %}<a class="btn btn-secondary" href="/people/perf/kpi-dashboard/assignments">Assignments</a>{% endif %}
-                {% if can_view_measurements %}<a class="btn btn-secondary" href="/people/perf/kpi-dashboard/measurements">Measurements</a>{% endif %}
-                {% if can_view_scorecards %}<a class="btn btn-secondary" href="/people/perf/kpi-dashboard/scorecards">Department scorecards</a>{% endif %}
             </div>
         </div>
-        <form method="get" action="{{ dashboard_url }}" class="mt-5 flex flex-wrap items-end gap-3">
-            <div>
-                <label for="saved-kpi-view" class="form-label">Open a saved view</label>
-                <select name="view_id" id="saved-kpi-view" class="form-select">
-                    <option value="">Default overview</option>
-                    {% for view in saved_views %}
-                    <option value="{{ view.id }}" {% if selected_view_id == view.id %}selected{% endif %}>{{ view.name }}</option>
-                    {% else %}
-                    <option disabled>No saved views yet</option>
-                    {% endfor %}
-                </select>
+        <details class="border-t border-slate-200 dark:border-slate-700">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 px-6 py-4 text-sm" style="list-style: none">
+                <span>
+                    <span class="font-semibold text-slate-900 dark:text-white">Saved views</span>
+                    <span class="mt-1 block text-xs text-slate-500 dark:text-slate-400">{{ 'Open, rename or save a personal dashboard view.' if can_save_view else 'Open a personal dashboard view.' }}</span>
+                </span>
+                <span class="flex items-center gap-3">
+                    <span class="rounded-full bg-violet-50 px-3 py-1 text-xs font-medium text-violet-700 dark:bg-violet-900/30 dark:text-violet-300">{{ selected_view_name if selected_view_id else 'Default overview' }}</span>
+                    {{ icon_svg("chevron-down", "h-4 w-4 text-slate-500") }}
+                </span>
+            </summary>
+            <div class="grid gap-4 border-t border-slate-100 bg-slate-50 px-6 py-5 dark:border-slate-700 dark:bg-slate-800/40 md:grid-cols-2">
+                <form method="get" action="{{ dashboard_url }}">
+                    <label for="saved-kpi-view" class="form-label">Choose a view</label>
+                    <select name="view_id" id="saved-kpi-view" class="form-select w-full max-w-md" onchange="this.form.submit()">
+                        <option value="">Default overview</option>
+                        {% for view in saved_views %}
+                        <option value="{{ view.id }}" {% if selected_view_id == view.id %}selected{% endif %}>{{ view.name }}</option>
+                        {% else %}
+                        <option disabled>No saved views yet</option>
+                        {% endfor %}
+                    </select>
+                    <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Choosing a saved view opens it automatically.</p>
+                </form>
+                {% if can_save_view %}
+                <form method="post" action="{{ dashboard_url }}/views" class="space-y-3">
+                    {{ request.state.csrf_form | safe }}
+                    {% for key, value in configuration_pairs %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% else %}{% endfor %}
+                    {% if selected_view_id %}<input type="hidden" name="view_id" value="{{ selected_view_id }}">{% endif %}
+                    <div>
+                        <label for="kpi-view-name" class="form-label">View name</label>
+                        <input type="text" id="kpi-view-name" name="name" value="{{ selected_view_name }}" required maxlength="80" class="form-input w-full max-w-md" placeholder="For example: Engineering monthly review">
+                    </div>
+                    <div class="flex flex-wrap items-center gap-3">
+                        {% if selected_view_id %}<button type="submit" name="save_mode" value="update" class="btn btn-primary">Save changes</button>{% endif %}
+                        <button type="submit" name="save_mode" value="new" class="btn {{ 'btn-secondary' if selected_view_id else 'btn-primary' }}">Save as new view</button>
+                    </div>
+                </form>
+                <p class="text-xs text-slate-500 dark:text-slate-400 md:col-span-2">Apply filter changes before saving. Up to 10 views per person; relative periods advance automatically. Saving a view never changes KPI targets or actuals.</p>
+                {% if selected_view_id %}
+                <details class="md:col-span-2">
+                    <summary class="cursor-pointer text-sm font-medium text-slate-600 dark:text-slate-300">More actions</summary>
+                    <form method="post" action="{{ dashboard_url }}/views/{{ selected_view_id }}/delete" class="mt-3">
+                        {{ request.state.csrf_form | safe }}
+                        <button type="submit" class="btn btn-danger-outline">Delete this saved view</button>
+                    </form>
+                </details>
+                {% endif %}
+                {% endif %}
             </div>
-            <button type="submit" class="btn btn-secondary">Open view</button>
-            <a href="{{ dashboard_url }}" class="btn btn-secondary">Reset filters</a>
-        </form>
-    </section>
+        </details>
 
-    <form method="get" action="{{ dashboard_url }}" class="card p-6 space-y-5" aria-label="Dashboard filters"
+    <form method="get" action="{{ dashboard_url }}" class="space-y-5 border-t border-slate-200 p-6 dark:border-slate-700" aria-label="Dashboard filters"
           x-data='{ period: {{ config.period | tojson }} }'
           hx-get="{{ dashboard_url }}" hx-target="#kpi-workspace" hx-select="#kpi-workspace" hx-swap="outerHTML" hx-push-url="true">
         <input type="hidden" name="configured" value="1">
@@ -159,31 +190,12 @@
                 </div>
             </fieldset>
         </details>
-        <button type="submit" class="btn btn-primary">Apply filters and layout</button>
+        <div class="flex flex-wrap items-center gap-4">
+            <button type="submit" class="btn btn-primary">Apply filters and layout</button>
+            <a href="{{ dashboard_url }}" class="text-sm font-medium text-violet-700 hover:text-violet-800 dark:text-violet-300 dark:hover:text-violet-200">Reset filters</a>
+        </div>
     </form>
-
-    {% if can_save_view %}
-    <section class="card p-5" aria-label="Save dashboard view">
-        <form method="post" action="{{ dashboard_url }}/views" class="flex flex-wrap items-end gap-3">
-            {{ request.state.csrf_form | safe }}
-            {% for key, value in configuration_pairs %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% else %}{% endfor %}
-            {% if selected_view_id %}<input type="hidden" name="view_id" value="{{ selected_view_id }}">{% endif %}
-            <div>
-                <label for="kpi-view-name" class="form-label">Personal view name</label>
-                <input type="text" id="kpi-view-name" name="name" value="{{ selected_view_name }}" required maxlength="80" class="form-input" placeholder="For example: Engineering monthly review">
-            </div>
-            <button type="submit" name="save_mode" value="new" class="btn btn-secondary">Save as new view</button>
-            {% if selected_view_id %}<button type="submit" name="save_mode" value="update" class="btn btn-primary">Update this view</button>{% endif %}
-        </form>
-        <p class="mt-2 text-xs text-slate-500 dark:text-slate-400">Apply changes above before saving. Up to 10 views per person; relative periods advance automatically. Saving a view never changes KPI targets or actuals.</p>
-        {% if selected_view_id %}
-        <form method="post" action="{{ dashboard_url }}/views/{{ selected_view_id }}/delete" class="mt-4">
-            {{ request.state.csrf_form | safe }}
-            <button type="submit" class="btn btn-danger-outline">Delete this saved view</button>
-        </form>
-        {% endif %}
     </section>
-    {% endif %}
 
     <div id="results-container" class="space-y-6" aria-live="polite">
         <div class="text-sm text-slate-600 dark:text-slate-300">
