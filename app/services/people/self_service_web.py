@@ -858,23 +858,6 @@ class SelfServiceWebService:
         return bool(reports.items)
 
     @staticmethod
-    def _save_receipt_file(org_id: UUID, receipt_file: UploadFile) -> str:
-        from app.services.file_upload import FileUploadError, get_expense_receipt_upload
-
-        svc = get_expense_receipt_upload()
-        file_data = receipt_file.file.read()
-        try:
-            result = svc.save(
-                file_data=file_data,
-                content_type=receipt_file.content_type,
-                subdirs=(str(org_id),),
-                original_filename=receipt_file.filename,
-            )
-        except FileUploadError:
-            raise
-        return result.relative_path
-
-    @staticmethod
     def _get_tickets_for_dropdown(db: Session, org_id: UUID) -> list[dict]:
         """Get open/active support tickets for expense linking."""
         from app.models.support.ticket import Ticket, TicketStatus
@@ -3232,105 +3215,109 @@ class SelfServiceWebService:
         )
 
         if upload_files:
-            # File uploads can fail validation (e.g. unsupported MIME type).
-            # For self-service web flows, redirect back with a user-visible error
-            # toast instead of raising an unhandled exception (500).
-            from app.services.file_upload import (
-                FileUploadError,
-                get_expense_receipt_upload,
-            )
+            # Receipts are dotmac-files tenant records staged in this
+            # claim's transaction (the same step as the mobile API, the
+            # claim service and fleet), so the download handler can open
+            # them. receipt_url holds the bare file id. Validation or
+            # storage failures redirect back with a user-visible message
+            # instead of a 500. Cleanup is the module's: roll the
+            # transaction back so no tenant file record survives; any
+            # object already written is an orphan for orphan
+            # reconciliation (no direct provider delete from here).
+            from app.services.expense.receipt_files import stage_receipt
+            from app.services.file_upload import FileStorageError
 
-            upload_svc = get_expense_receipt_upload()
-            uploaded_paths: list[str] = []
             try:
                 for upload in upload_files:
                     file_data = upload.file.read()
-                    result = upload_svc.save(
+                    prepared = stage_receipt(
+                        db,
+                        org_id,
                         file_data=file_data,
                         content_type=upload.content_type,
-                        subdirs=(str(org_id),),
                         original_filename=upload.filename,
                     )
-                    receipt_key = result.s3_key.replace("\\", "/")
-                    uploaded_paths.append(receipt_key)
-                    resolved_receipt_urls.append(receipt_key)
+                    resolved_receipt_urls.append(str(prepared.id))
             except FileUploadError as exc:
-                for path in uploaded_paths:
-                    try:
-                        upload_svc.delete(path)
-                    except Exception:
-                        logger.exception(
-                            "Failed to cleanup orphaned receipt upload",
-                            extra={
-                                "organization_id": str(org_id),
-                                "path": path,
-                            },
-                        )
+                db.rollback()
+                message = (
+                    "Receipt storage is unavailable. Please try again."
+                    if isinstance(exc, FileStorageError)
+                    else str(exc)
+                )
                 return RedirectResponse(
-                    url=f"/people/self/expenses?error={quote(str(exc))}",
+                    url=f"/people/self/expenses?error={quote(message)}",
                     status_code=303,
                 )
+            except Exception:
+                db.rollback()
+                raise
 
-        resolved_receipt_url: str | None
-        if not resolved_receipt_urls:
-            resolved_receipt_url = None
-        elif len(resolved_receipt_urls) == 1:
-            resolved_receipt_url = resolved_receipt_urls[0]
-        else:
-            resolved_receipt_url = json.dumps(resolved_receipt_urls)
+        try:
+            resolved_receipt_url: str | None
+            if not resolved_receipt_urls:
+                resolved_receipt_url = None
+            elif len(resolved_receipt_urls) == 1:
+                resolved_receipt_url = resolved_receipt_urls[0]
+            else:
+                resolved_receipt_url = json.dumps(resolved_receipt_urls)
 
-        resolved_items: list[dict] = []
-        for item in items:
-            try:
-                amount = Decimal(str(item["claimed_amount"]))
-            except (InvalidOperation, TypeError, KeyError) as exc:
-                raise HTTPException(
-                    status_code=400, detail="Invalid claimed amount"
-                ) from exc
-            resolved_items.append(
-                {
-                    "expense_date": expense_date,
-                    "category_id": coerce_uuid(item["category_id"]),
-                    "description": str(item["description"]).strip(),
-                    "claimed_amount": amount,
-                    "receipt_url": resolved_receipt_url,
-                    "receipt_number": receipt_number.strip()
-                    if receipt_number
-                    else None,
-                }
+            resolved_items: list[dict] = []
+            for item in items:
+                try:
+                    amount = Decimal(str(item["claimed_amount"]))
+                except (InvalidOperation, TypeError, KeyError) as exc:
+                    raise HTTPException(
+                        status_code=400, detail="Invalid claimed amount"
+                    ) from exc
+                resolved_items.append(
+                    {
+                        "expense_date": expense_date,
+                        "category_id": coerce_uuid(item["category_id"]),
+                        "description": str(item["description"]).strip(),
+                        "claimed_amount": amount,
+                        "receipt_url": resolved_receipt_url,
+                        "receipt_number": receipt_number.strip()
+                        if receipt_number
+                        else None,
+                    }
+                )
+
+            svc = ExpenseService(db, auth)
+            resolved_approver_id = (
+                coerce_uuid(requested_approver_id) if requested_approver_id else None
             )
-
-        svc = ExpenseService(db, auth)
-        resolved_approver_id = (
-            coerce_uuid(requested_approver_id) if requested_approver_id else None
-        )
-        self._validate_expense_approver_selection(db, org_id, resolved_approver_id)
-        claim = svc.create_claim(
-            org_id,
-            employee_id=employee_id,
-            claim_date=claim_date,
-            purpose=purpose.strip(),
-            project_id=coerce_uuid(project_id) if project_id else None,
-            ticket_id=coerce_uuid(ticket_id) if ticket_id else None,
-            task_id=coerce_uuid(task_id) if task_id else None,
-            vehicle_id=coerce_uuid(vehicle_id) if vehicle_id else None,
-            cost_center_id=coerce_uuid(cost_center_id) if cost_center_id else None,
-            recipient_bank_code=recipient_bank_code,
-            recipient_bank_name=recipient_bank_name,
-            recipient_account_number=recipient_account_number,
-            recipient_name=recipient_name,
-            requested_approver_id=resolved_approver_id,
-            items=resolved_items,
-            created_by_id=person_id,
-        )
-        if submit_now:
-            svc.submit_claim(
+            self._validate_expense_approver_selection(db, org_id, resolved_approver_id)
+            claim = svc.create_claim(
                 org_id,
-                claim.claim_id,
-                skip_receipt_validation=True,
-                actor_id=person_id,
+                employee_id=employee_id,
+                claim_date=claim_date,
+                purpose=purpose.strip(),
+                project_id=coerce_uuid(project_id) if project_id else None,
+                ticket_id=coerce_uuid(ticket_id) if ticket_id else None,
+                task_id=coerce_uuid(task_id) if task_id else None,
+                vehicle_id=coerce_uuid(vehicle_id) if vehicle_id else None,
+                cost_center_id=coerce_uuid(cost_center_id) if cost_center_id else None,
+                recipient_bank_code=recipient_bank_code,
+                recipient_bank_name=recipient_bank_name,
+                recipient_account_number=recipient_account_number,
+                recipient_name=recipient_name,
+                requested_approver_id=resolved_approver_id,
+                items=resolved_items,
+                created_by_id=person_id,
             )
-        db.commit()
+            if submit_now:
+                svc.submit_claim(
+                    org_id,
+                    claim.claim_id,
+                    skip_receipt_validation=True,
+                    actor_id=person_id,
+                )
+            db.commit()
+        except Exception:
+            # Staged receipt records belong to this transaction.
+            db.rollback()
+            raise
         return RedirectResponse(url="/people/self/expenses", status_code=303)
 
     def expense_claim_edit_response(
