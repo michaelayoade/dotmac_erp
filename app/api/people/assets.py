@@ -61,11 +61,13 @@ from app.services.people.assets import (
     AssetTrackingService,
     PeopleAssetDepreciationService,
 )
+from app.web.deps import require_admin_access
+
 
 router = APIRouter(
     prefix="/assets",
     tags=["assets"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_admin_access)],
 )
 
 

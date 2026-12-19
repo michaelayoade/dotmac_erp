@@ -81,7 +81,10 @@ class ExpenseWebCommonMixin:
 
     @staticmethod
     def _is_remote_receipt(receipt_url: str) -> bool:
-        parsed = urlparse(receipt_url)
+        try:
+            parsed = urlparse(receipt_url)
+        except ValueError:
+            return False
         return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
 
     @staticmethod

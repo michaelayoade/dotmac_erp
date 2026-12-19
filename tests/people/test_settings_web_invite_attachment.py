@@ -247,5 +247,5 @@ async def test_download_default_invite_attachment_returns_file(
     assert response.body == b"welcome pack"
     assert response.media_type == "application/pdf"
     assert response.headers["Content-Disposition"] == (
-        'attachment; filename="welcome.pdf"'
+        "attachment; filename=\"welcome.pdf\"; filename*=UTF-8''welcome.pdf"
     )

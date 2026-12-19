@@ -40,11 +40,12 @@ from app.schemas.people.training import (
 )
 from app.services.common import PaginationParams
 from app.services.people.training import TrainingService
+from app.web.deps import require_training_access
 
 router = APIRouter(
     prefix="/training",
     tags=["training"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_training_access)],
 )
 
 

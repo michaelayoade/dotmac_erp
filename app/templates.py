@@ -287,3 +287,10 @@ templates.env.filters["format_utc_datetime"] = _fmt.format_utc_datetime_display
 templates.env.filters["urldecode"] = urldecode
 templates.env.filters["sanitize_html"] = sanitize_html
 templates.env.filters["nl2br"] = nl2br
+from app.services.file_access import (  # noqa: E402
+    applicant_cv_link,
+    stored_link_target,
+)
+
+templates.env.filters["stored_link"] = stored_link_target
+templates.env.filters["applicant_cv_link"] = applicant_cv_link

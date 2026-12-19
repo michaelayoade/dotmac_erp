@@ -31,11 +31,12 @@ from app.schemas.people.lifecycle import (
 )
 from app.services.common import PaginationParams
 from app.services.people.hr.lifecycle import LifecycleService
+from app.web.deps import require_hr_access
 
 router = APIRouter(
     prefix="/lifecycle",
     tags=["lifecycle"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

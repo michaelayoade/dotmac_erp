@@ -574,7 +574,17 @@ def delete_task_attachment(
             url=f"/projects/{project.project_code}/tasks?saved=1", status_code=303
         )
 
-    project_attachment_service.delete_attachment(db, org_id, coerce_uuid(attachment_id))
+    attachment = project_attachment_service.get_attachment(
+        db, org_id, coerce_uuid(attachment_id)
+    )
+    if (
+        attachment is not None
+        and attachment.entity_type == "TASK"
+        and attachment.entity_id == task.task_id
+    ):
+        project_attachment_service.delete_attachment(
+            db, org_id, coerce_uuid(attachment_id)
+        )
 
     base_url = (
         f"/projects/{project.project_code}/tasks/{task.task_code or task.task_id}"

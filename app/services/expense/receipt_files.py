@@ -85,3 +85,44 @@ def receipt_file_id(entry: str) -> UUID | None:
         return UUID(entry.strip())
     except (ValueError, AttributeError):
         return None
+
+
+TYPED_RECEIPT_MESSAGE = "Use a web link, or attach the file."
+
+
+def _entries(value: str | None) -> list[str]:
+    import json
+
+    if not value:
+        return []
+    raw = value.strip()
+    if not raw:
+        return []
+    if raw.startswith("["):
+        try:
+            decoded = json.loads(raw)
+        except (json.JSONDecodeError, ValueError):
+            return [raw]
+        if isinstance(decoded, list):
+            return [str(e).strip() for e in decoded if str(e).strip()]
+    return [raw]
+
+
+def _is_web_link(entry: str) -> bool:
+    from urllib.parse import urlparse
+
+    try:
+        parsed = urlparse(entry)
+    except ValueError:
+        return False
+    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
+
+
+def typed_receipt_ok(value: str | None, existing: str | None = None) -> bool:
+    """A typed receipt value may only hold web links or entries already on the line.
+
+    ``existing`` is the same line's current value (an edit form keeps what is
+    already there); an id from another line is not on this line and is refused.
+    """
+    already = set(_entries(existing))
+    return all(_is_web_link(e) or e in already for e in _entries(value))

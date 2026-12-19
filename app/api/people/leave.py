@@ -42,11 +42,12 @@ from app.schemas.people.leave import (
 )
 from app.services.common import PaginationParams
 from app.services.people.leave import LeaveService
+from app.web.deps import require_hr_access
 
 router = APIRouter(
     prefix="/leave",
     tags=["leave"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

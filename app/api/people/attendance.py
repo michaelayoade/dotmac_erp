@@ -45,11 +45,12 @@ from app.schemas.people.attendance import (
 from app.services.auth_dependencies import has_people_module_claims
 from app.services.common import PaginationParams
 from app.services.people.attendance import AttendanceService
+from app.web.deps import require_hr_access
 
 router = APIRouter(
     prefix="/attendance",
     tags=["attendance"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

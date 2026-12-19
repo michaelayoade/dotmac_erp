@@ -196,8 +196,13 @@ async def complete_task(
         return RedirectResponse(url="/login", status_code=302)
 
     svc = WorkflowTaskService(db)
+    employee_id = _get_employee_id(db, auth.organization_id, auth.person_id)
     try:
-        svc.complete_task(auth.organization_id, UUID(task_id))
+        if employee_id is None:
+            raise ValueError("Task not found")
+        svc.complete_task(
+            auth.organization_id, UUID(task_id), assignee_employee_id=employee_id
+        )
     except (ValueError, RuntimeError):
         pass
     # Return to list or HTMX response
@@ -222,8 +227,16 @@ async def snooze_task(
         return RedirectResponse(url="/login", status_code=302)
 
     svc = WorkflowTaskService(db)
+    employee_id = _get_employee_id(db, auth.organization_id, auth.person_id)
     try:
-        svc.snooze_task(auth.organization_id, UUID(task_id), days=days)
+        if employee_id is None:
+            raise ValueError("Task not found")
+        svc.snooze_task(
+            auth.organization_id,
+            UUID(task_id),
+            days=days,
+            assignee_employee_id=employee_id,
+        )
     except (ValueError, RuntimeError):
         pass
     # Return to list or HTMX response
@@ -248,9 +261,17 @@ async def update_task_status(
         return RedirectResponse(url="/login", status_code=302)
 
     svc = WorkflowTaskService(db)
+    employee_id = _get_employee_id(db, auth.organization_id, auth.person_id)
     try:
+        if employee_id is None:
+            raise ValueError("Task not found")
         status_enum = WorkflowTaskStatus(status)
-        svc.update_status(auth.organization_id, UUID(task_id), status_enum)
+        svc.update_status(
+            auth.organization_id,
+            UUID(task_id),
+            status_enum,
+            assignee_employee_id=employee_id,
+        )
     except (ValueError, RuntimeError):
         pass
     return RedirectResponse(url="/tasks", status_code=302)

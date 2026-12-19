@@ -47,11 +47,12 @@ from app.schemas.people.perf import (
 )
 from app.services.common import PaginationParams
 from app.services.people.perf import PerformanceService
+from app.web.deps import require_hr_access
 
 router = APIRouter(
     prefix="/perf",
     tags=["performance"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

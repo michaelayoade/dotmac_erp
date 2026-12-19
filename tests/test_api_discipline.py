@@ -98,6 +98,16 @@ class MockEmployee:
 
 
 @pytest.fixture
+def auth_headers(admin_headers):
+    """Requests are made by a user who may read and change cases.
+
+    The routes now need the case permissions (the router checks them), so
+    these tests use an administrator, who holds all of them.
+    """
+    return admin_headers
+
+
+@pytest.fixture
 def mock_discipline_service():
     """Create a mock DisciplineService."""
     with patch("app.api.people.discipline.DisciplineService") as mock_cls:

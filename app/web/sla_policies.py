@@ -1,13 +1,13 @@
 """Authenticated, read-only SLA policy pages."""
 
 import re
-from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.services.sla_policies_web import (
     SLAPolicyDocumentNotFoundError,
     SLAPolicyReadService,
@@ -53,11 +53,9 @@ def sla_policy_document_view(
     except SLAPolicyDocumentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
-    safe_name = _UNSAFE_FILENAME_RE.sub("_", document.file_name)
-    ascii_name = safe_name.encode("ascii", "replace").decode("ascii")
     headers = {
-        "Content-Disposition": (
-            f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(safe_name)}"
+        "Content-Disposition": content_disposition(
+            "inline", document.file_name, "document"
         )
     }
     if document.content_length is not None:

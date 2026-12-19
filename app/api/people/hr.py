@@ -73,6 +73,7 @@ from app.schemas.people.hr import (
     TerminationRequest,
 )
 from app.services.common import PaginationParams
+from app.web.deps import require_hr_access
 from app.services.people.hr import (
     BulkUpdateData,
     DepartmentCreateData,
@@ -105,7 +106,7 @@ from app.services.people.hr.employment_types import EmploymentTypeService
 router = APIRouter(
     prefix="/hr",
     tags=["hr"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

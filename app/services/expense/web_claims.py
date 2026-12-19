@@ -77,6 +77,57 @@ def _web_facade():
     return import_module("app.services.expense.web")
 
 
+def claim_action_allowed(db, auth, claim_id: UUID) -> bool:
+    """May this person act on this claim from the pages?
+
+    Finance access, a right to read every claim, or being the claim's owner.
+    """
+    if auth.has_module_access("finance") or auth.has_permission("expense:claims:read"):
+        return True
+    if not auth.person_id:
+        return False
+    owner_person = db.scalar(
+        select(Employee.person_id)
+        .join(ExpenseClaim, ExpenseClaim.employee_id == Employee.employee_id)
+        .where(
+            ExpenseClaim.organization_id == coerce_uuid(auth.organization_id),
+            ExpenseClaim.claim_id == claim_id,
+        )
+    )
+    return owner_person is not None and owner_person == coerce_uuid(auth.person_id)
+
+
+def claim_comment_allowed(db, auth, claim_id: UUID) -> bool:
+    """Comments: the same people, plus the claimant's own expense approver."""
+    if claim_action_allowed(db, auth, claim_id):
+        return True
+    if not auth.person_id:
+        return False
+    org_id = coerce_uuid(auth.organization_id)
+    me = db.scalar(
+        select(Employee.employee_id).where(
+            Employee.organization_id == org_id,
+            Employee.person_id == coerce_uuid(auth.person_id),
+        )
+    )
+    if me is None:
+        return False
+    approver = db.scalar(
+        select(Employee.expense_approver_id)
+        .join(ExpenseClaim, ExpenseClaim.employee_id == Employee.employee_id)
+        .where(
+            ExpenseClaim.organization_id == org_id,
+            Employee.organization_id == org_id,
+            ExpenseClaim.claim_id == claim_id,
+        )
+    )
+    return approver is not None and approver == me
+
+
+def _claim_not_found() -> RedirectResponse:
+    return RedirectResponse("/expense/claims/list?error=not_found", status_code=302)
+
+
 class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
     @staticmethod
     def _parse_claim_filter_date(value: str | None) -> date_type | None:
@@ -827,6 +878,8 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
     ) -> RedirectResponse:
         org_id = coerce_uuid(auth.organization_id)
         claim_uuid = coerce_uuid(claim_id)
+        if not claim_comment_allowed(db, auth, claim_uuid):
+            return _claim_not_found()
         comment_text = (content or "").strip()
         if not comment_text:
             return RedirectResponse(
@@ -933,6 +986,13 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
         )
 
     @classmethod
+    def _inline_disposition(cls, original_name: str | None) -> str:
+        """Content-Disposition safe for any stored file name."""
+        from app.services.download_headers import content_disposition
+
+        return content_disposition("inline", original_name, "receipt")
+
+    @classmethod
     def claim_receipt_response(
         cls, claim_id: str, item_id: str, auth, db, index: int = 0
     ):
@@ -968,6 +1028,19 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
 
         file_id = receipt_file_id(receipt_url)
         if file_id is not None:
+            from app.services import file_access
+
+            if file_access.file_has_other_owner(db, org_id, file_id):
+                logger.warning(
+                    "receipt download refused route=claim_receipt org=%s id=%s "
+                    "reason=wrong_owner",
+                    org_id,
+                    file_id,
+                )
+                return RedirectResponse(
+                    f"/expense/claims/{claim_id}?error=Receipt+not+found",
+                    status_code=303,
+                )
             # Post-cutover staged receipt: stream through the module's
             # authorized target under this claim's tenant scope.
             from dotmac_files import FileError, download_target, open_object
@@ -990,12 +1063,12 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
                     while chunk := readable.read(64 * 1024):
                         yield chunk
 
-            filename = cls._UNSAFE_FILENAME_RE.sub("_", target.original_filename)
+            disposition = cls._inline_disposition(target.original_filename)
             return StreamingResponse(
                 _chunks(),
                 media_type=target.detected_media_type,
                 headers={
-                    "Content-Disposition": f'inline; filename="{filename}"',
+                    "Content-Disposition": disposition,
                     "Content-Length": str(target.size_bytes),
                 },
             )
@@ -1013,6 +1086,8 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
 
         org_id = coerce_uuid(auth.organization_id)
         claim_uuid = coerce_uuid(claim_id)
+        if not claim_action_allowed(db, auth, claim_uuid):
+            return _claim_not_found()
         actor_id = coerce_uuid(auth.person_id) if auth.person_id else None
         svc = ExpenseService(db)
         try:
@@ -1302,6 +1377,8 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
         claim_id: str, reason: str | None, auth, db
     ) -> RedirectResponse:
         org_id = coerce_uuid(auth.organization_id)
+        if not claim_action_allowed(db, auth, coerce_uuid(claim_id)):
+            return _claim_not_found()
         actor_id = coerce_uuid(auth.person_id) if auth.person_id else None
         svc = ExpenseService(db)
         try:
@@ -1338,6 +1415,8 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
     @staticmethod
     def resubmit_claim_response(claim_id: str, auth, db) -> RedirectResponse:
         org_id = coerce_uuid(auth.organization_id)
+        if not claim_action_allowed(db, auth, coerce_uuid(claim_id)):
+            return _claim_not_found()
         actor_id = coerce_uuid(auth.person_id) if auth.person_id else None
         svc = ExpenseService(db)
         try:
@@ -1368,6 +1447,8 @@ class ExpenseClaimsWebMixin(ExpenseWebCommonMixin):
     @staticmethod
     def delete_claim_response(claim_id: str, auth, db) -> RedirectResponse:
         org_id = coerce_uuid(auth.organization_id)
+        if not claim_action_allowed(db, auth, coerce_uuid(claim_id)):
+            return _claim_not_found()
         svc = ExpenseService(db)
         try:
             svc.delete_claim(org_id, coerce_uuid(claim_id))

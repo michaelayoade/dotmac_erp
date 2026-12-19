@@ -412,6 +412,13 @@ class CareersService:
             resume_url = self.resume_service.get_resume_url(
                 self.db, org_id, resume_file_id
             )
+            if resume_url is not None:
+                from app.services import file_access
+
+                if file_access.file_has_other_owner(
+                    self.db, org_id, uuid.UUID(str(resume_file_id))
+                ):
+                    raise ApplicationSubmissionError("Please upload the file again.")
 
         # Create application
         application_number = self._generate_application_number(org_id)
@@ -474,8 +481,10 @@ class CareersService:
                 "This job does not have an application form."
             )
 
+        # Check the answers and look for an earlier application first, so a
+        # repeat application saves nothing.
         try:
-            submission, mapped = form_svc.submit(org_id, form_version, answers)
+            _, mapped = form_svc.validate_answers(form_version, answers)
         except FormValidationError as exc:
             raise ApplicationSubmissionError(str(exc)) from exc
 
@@ -492,6 +501,11 @@ class CareersService:
                 "You have already applied for this position. "
                 f"Your application number is {existing.application_number}."
             )
+
+        try:
+            submission, mapped = form_svc.submit(org_id, form_version, answers)
+        except FormValidationError as exc:
+            raise ApplicationSubmissionError(str(exc)) from exc
 
         display_name = str(mapped["display_name"]).strip()
         first_name = str(mapped.get("first_name") or display_name).strip()[:80]

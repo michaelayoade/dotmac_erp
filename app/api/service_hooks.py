@@ -23,11 +23,12 @@ from app.models.finance.platform.service_hook_execution import (
 from app.schemas.finance.common import ListResponse
 from app.services.common import coerce_uuid
 from app.services.hooks.service_hook import ServiceHookService
+from app.web.deps import require_admin_access
 
 router = APIRouter(
     prefix="/service-hooks",
     tags=["service-hooks"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_admin_access)],
 )
 
 

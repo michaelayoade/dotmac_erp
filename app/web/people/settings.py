@@ -12,6 +12,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.services.people import REQUIRE_DOB_FOR_CHECKIN_SETTING
 from app.services.people.hr.invite_attachment import (
     get_default_invite_attachment_metadata,
@@ -206,7 +207,11 @@ async def download_default_invite_attachment(
     return Response(
         content=data,
         media_type=content_type,
-        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+        headers={
+            "Content-Disposition": content_disposition(
+                "attachment", filename, "attachment"
+            )
+        },
     )
 
 

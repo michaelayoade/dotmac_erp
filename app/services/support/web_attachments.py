@@ -11,6 +11,7 @@ from fastapi import Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.services.common import coerce_uuid
 from app.services.support.attachment import attachment_service
 from app.services.support.ticket import ticket_service
@@ -23,6 +24,25 @@ logger = logging.getLogger(__name__)
 
 class AttachmentWebService:
     """Web service for attachment-related operations."""
+
+    @staticmethod
+    def _ticket_attachment(db: Session, org_id, ticket_ref: str, attachment_id):
+        """The attachment, only if it belongs to the ticket named in the link."""
+        from fastapi import HTTPException
+
+        ticket = None
+        try:
+            ticket = ticket_service.get_ticket(db, org_id, coerce_uuid(ticket_ref))
+        except (HTTPException, ValueError):
+            ticket = None
+        if ticket is None:
+            ticket = ticket_service.get_ticket_by_number(db, org_id, ticket_ref)
+        if ticket is None:
+            return None
+        attachment = attachment_service.get_attachment(db, org_id, attachment_id)
+        if attachment is None or attachment.ticket_id != ticket.ticket_id:
+            return None
+        return attachment
 
     async def upload_attachment_response(
         self,
@@ -88,7 +108,7 @@ class AttachmentWebService:
         org_id = coerce_uuid(auth.organization_id)
         aid = coerce_uuid(attachment_id)
 
-        attachment = attachment_service.get_attachment(db, org_id, aid)
+        attachment = self._ticket_attachment(db, org_id, ticket_id, aid)
         if not attachment:
             return RedirectResponse(
                 url=f"/support/tickets/{ticket_id}?error=Attachment+not+found",
@@ -125,8 +145,8 @@ class AttachmentWebService:
                 _chunks(),
                 media_type=attachment.content_type or "application/octet-stream",
                 headers={
-                    "Content-Disposition": (
-                        f'attachment; filename="{attachment.filename}"'
+                    "Content-Disposition": content_disposition(
+                        "attachment", attachment.filename, "attachment"
                     ),
                     "Content-Length": str(target.size_bytes),
                 },
@@ -149,7 +169,8 @@ class AttachmentWebService:
         aid = coerce_uuid(attachment_id)
 
         try:
-            attachment_service.delete_attachment(db, org_id, aid)
+            if self._ticket_attachment(db, org_id, ticket_id, aid) is not None:
+                attachment_service.delete_attachment(db, org_id, aid)
             db.commit()
         except Exception:
             db.rollback()

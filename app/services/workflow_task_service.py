@@ -66,13 +66,26 @@ class WorkflowTaskService:
             limit=pagination.limit if pagination else len(items),
         )
 
-    def get_task(self, org_id: UUID, task_id: UUID) -> WorkflowTask:
-        task = self.db.scalar(
-            select(WorkflowTask).where(
-                WorkflowTask.organization_id == org_id,
-                WorkflowTask.task_id == task_id,
-            )
+    def get_task(
+        self,
+        org_id: UUID,
+        task_id: UUID,
+        *,
+        assignee_employee_id: UUID | None = None,
+    ) -> WorkflowTask:
+        """Get a task; when an assignee is given, only that person's task.
+
+        Someone else's task is reported exactly like a missing one.
+        """
+        query = select(WorkflowTask).where(
+            WorkflowTask.organization_id == org_id,
+            WorkflowTask.task_id == task_id,
         )
+        if assignee_employee_id is not None:
+            query = query.where(
+                WorkflowTask.assignee_employee_id == assignee_employee_id
+            )
+        task = self.db.scalar(query)
         if not task:
             raise ValueError("Task not found")
         return task
@@ -82,14 +95,27 @@ class WorkflowTaskService:
         org_id: UUID,
         task_id: UUID,
         status: WorkflowTaskStatus,
+        *,
+        assignee_employee_id: UUID | None = None,
     ) -> WorkflowTask:
-        task = self.get_task(org_id, task_id)
+        task = self.get_task(org_id, task_id, assignee_employee_id=assignee_employee_id)
         task.status = status
         self.db.flush()
         return task
 
-    def complete_task(self, org_id: UUID, task_id: UUID) -> WorkflowTask:
-        return self.update_status(org_id, task_id, WorkflowTaskStatus.COMPLETED)
+    def complete_task(
+        self,
+        org_id: UUID,
+        task_id: UUID,
+        *,
+        assignee_employee_id: UUID | None = None,
+    ) -> WorkflowTask:
+        return self.update_status(
+            org_id,
+            task_id,
+            WorkflowTaskStatus.COMPLETED,
+            assignee_employee_id=assignee_employee_id,
+        )
 
     def snooze_task(
         self,
@@ -97,8 +123,9 @@ class WorkflowTaskService:
         task_id: UUID,
         *,
         days: int = 1,
+        assignee_employee_id: UUID | None = None,
     ) -> WorkflowTask:
-        task = self.get_task(org_id, task_id)
+        task = self.get_task(org_id, task_id, assignee_employee_id=assignee_employee_id)
         task.due_at = (task.due_at or datetime.utcnow()) + timedelta(days=days)
         self.db.flush()
         return task

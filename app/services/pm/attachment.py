@@ -18,6 +18,7 @@ from typing import BinaryIO
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.models.finance.common.attachment import Attachment, AttachmentCategory
 from app.services.file_upload import (
     FileUploadConfig,
@@ -356,7 +357,9 @@ def staged_download_response(db: Session, organization_id: uuid.UUID, attachment
         or attachment.content_type
         or "application/octet-stream",
         headers={
-            "Content-Disposition": f'attachment; filename="{attachment.file_name}"',
+            "Content-Disposition": content_disposition(
+                "attachment", attachment.file_name, "attachment"
+            ),
             "Content-Length": str(target.size_bytes),
         },
     )

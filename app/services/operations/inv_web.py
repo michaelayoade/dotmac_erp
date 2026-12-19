@@ -29,6 +29,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from starlette.datastructures import UploadFile
 
+from app.services import file_access
 from app.services.common_filters import build_active_filters
 from app.services.formatters import format_datetime_display
 from app.services.finance.common.attachment import AttachmentInput, attachment_service
@@ -640,7 +641,13 @@ class OperationsInventoryWebService:
             auth.organization_id,
             attachment_id,
         )
-        if not attachment or attachment.organization_id != auth.organization_id:
+        if (
+            not attachment
+            or attachment.organization_id != auth.organization_id
+            or not file_access.module_attachment_ok(
+                auth, attachment.entity_type, file_access.INVENTORY_TYPES
+            )
+        ):
             return RedirectResponse(
                 url="/inventory/returns?error=Attachment+not+found",
                 status_code=303,
@@ -665,7 +672,13 @@ class OperationsInventoryWebService:
             auth.organization_id,
             attachment_id,
         )
-        if not attachment or attachment.organization_id != auth.organization_id:
+        if (
+            not attachment
+            or attachment.organization_id != auth.organization_id
+            or not file_access.module_attachment_ok(
+                auth, attachment.entity_type, file_access.INVENTORY_TYPES
+            )
+        ):
             return RedirectResponse(
                 url="/inventory/returns?error=Attachment+not+found",
                 status_code=303,

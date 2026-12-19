@@ -93,8 +93,17 @@ def update_task_status(
 ):
     """Update workflow task status."""
     organization_id = UUID(auth["organization_id"])
+    employee_id = _get_employee_id(db, organization_id, UUID(auth["person_id"]))
     svc = WorkflowTaskService(db)
-    task = svc.update_status(organization_id, task_id, payload.status)
+    try:
+        task = svc.update_status(
+            organization_id,
+            task_id,
+            payload.status,
+            assignee_employee_id=employee_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Task not found") from exc
     return WorkflowTaskRead.model_validate(task)
 
 
@@ -106,8 +115,14 @@ def complete_task(
 ):
     """Mark workflow task completed."""
     organization_id = UUID(auth["organization_id"])
+    employee_id = _get_employee_id(db, organization_id, UUID(auth["person_id"]))
     svc = WorkflowTaskService(db)
-    task = svc.complete_task(organization_id, task_id)
+    try:
+        task = svc.complete_task(
+            organization_id, task_id, assignee_employee_id=employee_id
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Task not found") from exc
     return WorkflowTaskRead.model_validate(task)
 
 
@@ -120,6 +135,15 @@ def snooze_task(
 ):
     """Snooze a workflow task."""
     organization_id = UUID(auth["organization_id"])
+    employee_id = _get_employee_id(db, organization_id, UUID(auth["person_id"]))
     svc = WorkflowTaskService(db)
-    task = svc.snooze_task(organization_id, task_id, days=payload.days)
+    try:
+        task = svc.snooze_task(
+            organization_id,
+            task_id,
+            days=payload.days,
+            assignee_employee_id=employee_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Task not found") from exc
     return WorkflowTaskRead.model_validate(task)

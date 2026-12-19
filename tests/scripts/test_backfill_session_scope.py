@@ -213,7 +213,7 @@ def test_file_backfill_discovers_globally_then_runs_per_org(monkeypatch, module_
     monkeypatch.setattr(
         module,
         "backfill",
-        lambda db, *, dry_run: {"candidates": 1, "failures": []},
+        lambda db, *, dry_run, undo=None: {"candidates": 1, "failures": []},
     )
 
     assert module.main(["--dry-run"]) == 0

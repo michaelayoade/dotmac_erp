@@ -6,14 +6,13 @@ Provides HR admin interface for managing:
 - Acknowledgment tracking
 """
 
-import re
-from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.services.people.hr.handbook_service import (
     HRDocumentFileNotFoundError,
     HRDocumentService,
@@ -158,10 +157,9 @@ def download_document(
             status_code=503, detail="Document storage is temporarily unavailable"
         ) from exc
 
-    safe_name = re.sub(r'[\x00-\x1f\x7f"\\]', "_", document.file_name)
     headers = {
-        "Content-Disposition": (
-            f"attachment; filename=\"{safe_name}\"; filename*=UTF-8''{quote(safe_name)}"
+        "Content-Disposition": content_disposition(
+            "attachment", document.file_name, "document"
         )
     }
     if content_length is not None:

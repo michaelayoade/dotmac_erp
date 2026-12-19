@@ -10,7 +10,6 @@ from __future__ import annotations
 import re
 from pathlib import Path
 from typing import Literal
-from urllib.parse import quote
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -19,7 +18,10 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_with_org, require_organization_id
 from app.models.finance.automation.generated_document import GeneratedDocument
+from app.services import file_access
+from app.services.download_headers import content_disposition
 from app.services.finance.common.attachment import attachment_service
+from app.web.deps import WebAuthContext, get_db_for_org, require_web_auth
 from app.services.storage import (
     StorageObjectMissing,
     StorageReadUnavailable,
@@ -69,20 +71,17 @@ def _stream_s3_file(
     if content_length is not None:
         headers["Content-Length"] = str(content_length)
     if filename:
-        effective_disposition = disposition
-        if disposition == "auto":
-            if effective_type in _INLINE_SAFE_MIME_TYPES or effective_type.startswith(
-                "image/"
-            ):
-                effective_disposition = "inline"
-            else:
-                effective_disposition = "attachment"
-        # RFC 6266 + RFC 5987 Content-Disposition — sanitize to prevent header injection
-        safe_name = _UNSAFE_FILENAME_RE.sub("_", filename)
-        # ASCII fallback + UTF-8 encoded version for non-ASCII filenames
-        headers["Content-Disposition"] = (
-            f'{effective_disposition}; filename="{safe_name}"; '
-            f"filename*=UTF-8''{quote(safe_name)}"
+        effective_disposition: Literal["attachment", "inline"]
+        if disposition != "auto":
+            effective_disposition = disposition
+        elif effective_type in _INLINE_SAFE_MIME_TYPES or effective_type.startswith(
+            "image/"
+        ):
+            effective_disposition = "inline"
+        else:
+            effective_disposition = "attachment"
+        headers["Content-Disposition"] = content_disposition(
+            effective_disposition, filename
         )
 
     return StreamingResponse(
@@ -97,6 +96,32 @@ def _stream_s3_file(
 # ---------------------------------------------------------------------------
 
 
+def _open_staged(db: Session, organization_id: UUID, file_id: UUID, *, scope=None):
+    """Open a staged file: FileError/ObjectMissing -> None, other storage
+    trouble -> 503."""
+    from dotmac_files import FileError, ObjectMissing, download_target, open_object
+    from dotmac_files.providers import StorageError
+
+    from app.tenancy import OrganizationTenantContext
+
+    scope = (
+        scope
+        or OrganizationTenantContext.for_organization(organization_id).tenant_scope
+    )
+    try:
+        target = download_target(db, scope=scope, file_id=file_id)
+        readable = open_object(get_dotmac_files_provider(), target=target)
+    except (FileError, ObjectMissing):
+        return None
+    except StorageError:
+        raise HTTPException(
+            status_code=503,
+            detail="File storage is temporarily unavailable",
+            headers={"Retry-After": "5"},
+        ) from None
+    return target, readable
+
+
 def _stream_staged_resume(db: Session, organization_id: UUID, file_id: str):
     """Stream a post-cutover staged resume, or None when it is not staged."""
     try:
@@ -104,65 +129,89 @@ def _stream_staged_resume(db: Session, organization_id: UUID, file_id: str):
     except (TypeError, ValueError):
         return None
 
-    from dotmac_files import FileError, download_target, open_object
-
-    from app.tenancy import OrganizationTenantContext
-
-    scope = OrganizationTenantContext.for_organization(organization_id).tenant_scope
-    try:
-        target = download_target(db, scope=scope, file_id=staged_id)
-        readable = open_object(get_dotmac_files_provider(), target=target)
-    except FileError:
+    opened = _open_staged(db, organization_id, staged_id)
+    if opened is None:
         return None
+    target, readable = opened
+    return _stream_readable(target, readable, target.original_filename)
 
+
+def _stream_readable(target, readable, filename, media_type=None):
     def _chunks():
         with readable:
             while chunk := readable.read(64 * 1024):
                 yield chunk
 
-    filename = _UNSAFE_FILENAME_RE.sub("_", target.original_filename)
     return StreamingResponse(
         _chunks(),
-        media_type=target.detected_media_type or "application/octet-stream",
+        media_type=media_type
+        or target.detected_media_type
+        or "application/octet-stream",
         headers={
-            "Content-Disposition": f'inline; filename="{filename}"',
+            "Content-Disposition": content_disposition("inline", filename, "file"),
             "Content-Length": str(target.size_bytes),
         },
     )
+
+
+def _serve_resume(
+    route: str,
+    db: Session,
+    auth: WebAuthContext,
+    *,
+    org_id: UUID | None,
+    filename: str | None,
+    file_id: str,
+):
+    """One resolver for every resume URL form.
+
+    Owner: the applicant (same organisation) whose resume link names this
+    file; permission: the HR module, as the applicant page.
+    """
+    organization_id = auth.organization_id
+    if organization_id is None or (org_id is not None and org_id != organization_id):
+        raise file_access.refuse(route, auth, file_id, file_access.WRONG_OWNER)
+    if filename is not None and Path(filename).name != filename:
+        raise file_access.refuse(route, auth, file_id, file_access.NO_RECORD)
+    if not file_access.has_hr_access(auth):
+        raise file_access.refuse(route, auth, file_id, file_access.NOT_PERMITTED)
+    forms = file_access.resume_reference_forms(organization_id, filename, file_id)
+    if file_access.applicant_with_resume(db, organization_id, forms) is None:
+        raise file_access.refuse(route, auth, file_id, file_access.NO_RECORD)
+    staged = _stream_staged_resume(db, organization_id, file_id)
+    if staged is None:
+        raise file_access.refuse(route, auth, file_id, file_access.MISSING)
+    return staged
 
 
 @router.get("/resumes/{org_id}/{filename}")
 def download_resume(
     org_id: UUID,
     filename: str,
-    organization_id: UUID = Depends(require_organization_id),
-    db: Session = Depends(get_db_with_org),
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
 ):
-    """Download a resume file (authenticated)."""
-    if org_id != organization_id:
-        raise HTTPException(status_code=404, detail="Resume not found")
-    if Path(filename).name != filename:
-        raise HTTPException(status_code=400, detail="Invalid filename")
-
-    staged = _stream_staged_resume(db, organization_id, Path(filename).stem)
-    if staged is not None:
-        return staged
-
-    raise HTTPException(status_code=404, detail="Resume not found")
+    """Download a resume file (HR module)."""
+    return _serve_resume(
+        "resume_path",
+        db,
+        auth,
+        org_id=org_id,
+        filename=filename,
+        file_id=Path(filename).stem,
+    )
 
 
 @router.get("/resumes/{file_id}")
 def download_resume_by_id(
     file_id: str,
-    organization_id: UUID = Depends(require_organization_id),
-    db: Session = Depends(get_db_with_org),
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
 ):
-    """Download a resume file by ID (authenticated)."""
-    staged = _stream_staged_resume(db, organization_id, file_id)
-    if staged is not None:
-        return staged
-
-    raise HTTPException(status_code=404, detail="Resume not found")
+    """Download a resume file by ID (HR module)."""
+    return _serve_resume(
+        "resume_id", db, auth, org_id=None, filename=None, file_id=file_id
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -170,82 +219,77 @@ def download_resume_by_id(
 # ---------------------------------------------------------------------------
 
 
-@router.get("/generated/{document_id}")
-def download_generated_document(
-    document_id: UUID,
-    organization_id: UUID = Depends(require_organization_id),
-    db: Session = Depends(get_db_with_org),
-):
-    """Download a generated document (authenticated)."""
-    doc = db.get(GeneratedDocument, document_id)
-    if not doc or doc.organization_id != organization_id:
-        raise HTTPException(status_code=404, detail="Document not found")
-    if not doc.file_path:
-        raise HTTPException(status_code=404, detail="Document file not available")
-
+def _generated_pdf(doc: GeneratedDocument, file_path: str) -> StreamingResponse:
     # file_path may be an S3 key already or a legacy relative path
-    s3_key = doc.file_path
+    s3_key = file_path
     if not s3_key.startswith("generated_docs/"):
-        s3_key = f"generated_docs/{doc.file_path}"
+        s3_key = f"generated_docs/{file_path}"
 
-    filename = Path(doc.file_path).name
+    filename = Path(file_path).name
     if doc.document_number:
         filename = f"{doc.document_number}.pdf"
 
     return _stream_s3_file(s3_key, filename=filename, media_type="application/pdf")
 
 
+@router.get("/generated/{document_id}")
+def download_generated_document(
+    document_id: UUID,
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
+):
+    """Download a generated document (permission of its owner type)."""
+    route = "generated"
+    doc = db.get(GeneratedDocument, document_id)
+    if not doc or doc.organization_id != auth.organization_id:
+        raise file_access.refuse(route, auth, document_id, file_access.NO_RECORD)
+    reason = file_access.generated_document_access(auth, doc.entity_type)
+    if reason:
+        raise file_access.refuse(route, auth, document_id, reason)
+    if not doc.file_path:
+        raise file_access.refuse(route, auth, document_id, file_access.MISSING)
+    return _generated_pdf(doc, doc.file_path)
+
+
 # ---------------------------------------------------------------------------
-# Finance attachment downloads
+# Attachment downloads
 # ---------------------------------------------------------------------------
 
 
 @router.get("/attachments/{attachment_id}")
 def download_attachment(
     attachment_id: str,
-    organization_id: UUID = Depends(require_organization_id),
-    db: Session = Depends(get_db_with_org),
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
 ):
-    """Download a finance attachment (authenticated)."""
-    attachment = attachment_service.get(db, organization_id, attachment_id)
+    """Download an attachment (permission of the record that owns it)."""
+    route = "attachment"
+    organization_id = auth.organization_id
+    if organization_id is None:
+        raise file_access.refuse(route, auth, attachment_id, file_access.NO_RECORD)
+    try:
+        attachment = attachment_service.get(db, organization_id, attachment_id)
+    except (ValueError, TypeError, HTTPException):
+        attachment = None
     if not attachment:
-        raise HTTPException(status_code=404, detail="Attachment not found")
+        raise file_access.refuse(route, auth, attachment_id, file_access.NO_RECORD)
+    reason = file_access.attachment_access(auth, attachment.entity_type)
+    if reason:
+        raise file_access.refuse(route, auth, attachment_id, reason)
 
     from app.services.finance.common.attachment import staged_file_id
 
     file_id = staged_file_id(attachment)
-    if file_id is not None:
-        # Post-cutover staged attachment: stream through the module's
-        # authorized target under the attachment's tenant scope.
-        from dotmac_files import FileError, download_target, open_object
-
-        from app.tenancy import OrganizationTenantContext
-
-        scope = OrganizationTenantContext.for_organization(organization_id).tenant_scope
-        try:
-            target = download_target(db, scope=scope, file_id=file_id)
-            readable = open_object(get_dotmac_files_provider(), target=target)
-        except FileError:
-            raise HTTPException(
-                status_code=404, detail="Attachment not found"
-            ) from None
-
-        def _chunks():
-            with readable:
-                while chunk := readable.read(64 * 1024):
-                    yield chunk
-
-        filename = _UNSAFE_FILENAME_RE.sub("_", attachment.file_name)
-        return StreamingResponse(
-            _chunks(),
-            media_type=attachment.content_type or "application/octet-stream",
-            headers={
-                "Content-Disposition": f'inline; filename="{filename}"',
-                "Content-Length": str(target.size_bytes),
-            },
-        )
-
-    raise HTTPException(status_code=404, detail="Attachment not found")
+    opened = _open_staged(db, organization_id, file_id) if file_id is not None else None
+    if opened is None:
+        raise file_access.refuse(route, auth, attachment_id, file_access.MISSING)
+    target, readable = opened
+    return _stream_readable(
+        target,
+        readable,
+        attachment.file_name,
+        media_type=target.detected_media_type,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -257,38 +301,24 @@ def download_attachment(
 def download_staged_form_attachment(
     org_id: UUID,
     file_id: UUID,
-    organization_id: UUID = Depends(require_organization_id),
-    db: Session = Depends(get_db_with_org),
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
 ):
-    """Download a post-cutover staged dynamic form attachment."""
+    """Download a staged job-application form file (HR module)."""
+    route = "form_attachment"
+    organization_id = auth.organization_id
     if org_id != organization_id:
-        raise HTTPException(status_code=404, detail="File not found")
-
-    from dotmac_files import FileError, download_target, open_object
-
-    from app.tenancy import OrganizationTenantContext
-
-    scope = OrganizationTenantContext.for_organization(organization_id).tenant_scope
-    try:
-        target = download_target(db, scope=scope, file_id=file_id)
-        readable = open_object(get_dotmac_files_provider(), target=target)
-    except FileError:
-        raise HTTPException(status_code=404, detail="File not found") from None
-
-    def _chunks():
-        with readable:
-            while chunk := readable.read(64 * 1024):
-                yield chunk
-
-    filename = _UNSAFE_FILENAME_RE.sub("_", target.original_filename)
-    return StreamingResponse(
-        _chunks(),
-        media_type=target.detected_media_type or "application/octet-stream",
-        headers={
-            "Content-Disposition": f'inline; filename="{filename}"',
-            "Content-Length": str(target.size_bytes),
-        },
-    )
+        raise file_access.refuse(route, auth, file_id, file_access.WRONG_OWNER)
+    if not file_access.has_hr_access(auth):
+        raise file_access.refuse(route, auth, file_id, file_access.NOT_PERMITTED)
+    path = f"/files/form_attachments/{org_id}/staged/{file_id}"
+    if file_access.form_answer_applicant(db, organization_id, path) is None:
+        raise file_access.refuse(route, auth, file_id, file_access.NO_RECORD)
+    opened = _open_staged(db, organization_id, file_id)
+    if opened is None:
+        raise file_access.refuse(route, auth, file_id, file_access.MISSING)
+    target, readable = opened
+    return _stream_readable(target, readable, target.original_filename)
 
 
 # ---------------------------------------------------------------------------
@@ -371,26 +401,40 @@ def download_branding(
 def legacy_download_resume(
     org_id: UUID,
     filename: str,
-    organization_id: UUID = Depends(require_organization_id),
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
 ):
-    """Legacy resume URL support (authenticated)."""
-    return download_resume(org_id, filename, organization_id=organization_id)
+    """Legacy resume URL support: same resolver as the main route."""
+    return _serve_resume(
+        "resume_legacy",
+        db,
+        auth,
+        org_id=org_id,
+        filename=filename,
+        file_id=Path(filename).stem,
+    )
 
 
 @legacy_router.get("/generated_docs/{org_id}/{filename}")
 def legacy_download_generated(
     org_id: UUID,
     filename: str,
-    organization_id: UUID = Depends(require_organization_id),
+    auth: WebAuthContext = Depends(require_web_auth),
+    db: Session = Depends(get_db_for_org),
 ):
-    """Legacy generated document URL support (authenticated)."""
-    if org_id != organization_id:
-        raise HTTPException(status_code=404, detail="Document not found")
-    if Path(filename).name != filename:
-        raise HTTPException(status_code=400, detail="Invalid filename")
-
-    s3_key = f"generated_docs/{org_id}/{filename}"
-    return _stream_s3_file(s3_key, filename=filename, media_type="application/pdf")
+    """Legacy generated document URL: owner record, then its permission."""
+    route = "generated_legacy"
+    if org_id != auth.organization_id or Path(filename).name != filename:
+        raise file_access.refuse(route, auth, filename, file_access.WRONG_OWNER)
+    doc = file_access.generated_document_for_path(
+        db, auth.organization_id, str(org_id), filename
+    )
+    if doc is None:
+        raise file_access.refuse(route, auth, filename, file_access.NO_RECORD)
+    reason = file_access.generated_document_access(auth, doc.entity_type)
+    if reason:
+        raise file_access.refuse(route, auth, doc.document_id, reason)
+    return _generated_pdf(doc, doc.file_path)
 
 
 @legacy_router.get("/branding/{org_id}/{filename}")

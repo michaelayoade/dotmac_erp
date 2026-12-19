@@ -149,7 +149,10 @@ class CareersWebService:
         if not raw_url:
             return None
 
-        parsed = urlparse(raw_url)
+        try:
+            parsed = urlparse(raw_url)
+        except ValueError:
+            return None
         raw_path = parsed.path or raw_url
         path = PurePosixPath(raw_path)
         parts = path.parts

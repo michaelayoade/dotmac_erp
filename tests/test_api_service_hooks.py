@@ -2,10 +2,26 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi import HTTPException
 
 from app.models.finance.platform.service_hook import HookExecutionMode, HookHandlerType
 from app.models.finance.platform.service_hook_execution import ExecutionStatus
+
+
+@pytest.fixture
+def auth_headers(admin_headers):
+    """These routes need an administrator."""
+    return admin_headers
+
+
+@pytest.fixture(autouse=True)
+def _no_session_touch(monkeypatch):
+    # The test database returns times without a zone; the activity update
+    # compares them with zoned times. The database in use stores the zone.
+    monkeypatch.setattr(
+        "app.web.deps._touch_web_session_activity", lambda *a, **k: None
+    )
 
 
 def _fake_hook(

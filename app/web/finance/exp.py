@@ -7,7 +7,7 @@ HTML template routes for expense management.
 import logging
 from urllib.parse import urlparse
 
-from fastapi import APIRouter, Depends, Form, Query, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
@@ -37,8 +37,32 @@ _require_claim_approve = require_any_web_permission(
     ]
 )
 _require_claim_reject = require_web_permission("expense:claims:reject")
-_require_claim_submit = require_web_permission("expense:claims:submit")
-_require_claim_delete = require_web_permission("expense:claims:delete")
+_claim_submit_permission = require_web_permission("expense:claims:submit")
+_claim_delete_permission = require_web_permission("expense:claims:delete")
+
+
+def _require_claim_submit(
+    auth: WebAuthContext = Depends(_claim_submit_permission),
+) -> WebAuthContext:
+    if auth.is_technician:
+        raise HTTPException(
+            status_code=403,
+            detail="Expense pages are unavailable for the Technician role",
+        )
+    return auth
+
+
+def _require_claim_delete(
+    auth: WebAuthContext = Depends(_claim_delete_permission),
+) -> WebAuthContext:
+    if auth.is_technician:
+        raise HTTPException(
+            status_code=403,
+            detail="Expense pages are unavailable for the Technician role",
+        )
+    return auth
+
+
 _require_claim_post = require_web_permission("expense:claims:post")
 _require_claim_reimburse = require_web_permission("expense:claims:reimburse")
 _require_category_manage = require_web_permission("expense:categories:manage")
