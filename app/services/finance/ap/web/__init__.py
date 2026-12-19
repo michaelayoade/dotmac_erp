@@ -24,6 +24,7 @@ from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.schemas.bulk_actions import BulkActionRequest, BulkExportRequest
+from app.services import file_access
 from app.services.common import coerce_uuid
 from app.services.finance.ap.web.base import (
     # Data classes
@@ -107,7 +108,13 @@ class APWebService(
             attachment_id,
         )
 
-        if not attachment or attachment.organization_id != auth.organization_id:
+        if (
+            not attachment
+            or attachment.organization_id != auth.organization_id
+            or not file_access.module_attachment_ok(
+                auth, attachment.entity_type, file_access.AP_TYPES
+            )
+        ):
             return RedirectResponse(
                 url="/finance/ap/invoices?error=Attachment+not+found", status_code=303
             )
@@ -131,7 +138,13 @@ class APWebService(
             attachment_id,
         )
 
-        if not attachment or attachment.organization_id != auth.organization_id:
+        if (
+            not attachment
+            or attachment.organization_id != auth.organization_id
+            or not file_access.module_attachment_ok(
+                auth, attachment.entity_type, file_access.AP_TYPES, delete=True
+            )
+        ):
             return RedirectResponse(
                 url="/finance/ap/invoices?error=Attachment+not+found", status_code=303
             )

@@ -177,7 +177,11 @@ def download_project_attachment(
         db, org_id, coerce_uuid(attachment_id)
     )
 
-    if not attachment:
+    if (
+        not attachment
+        or attachment.entity_type != "PROJECT"
+        or attachment.entity_id != project.project_id
+    ):
         raise HTTPException(status_code=404, detail="Attachment not found")
 
     from app.services.pm.attachment import staged_download_response
@@ -205,6 +209,22 @@ def delete_project_attachment(
     if not project:
         return RedirectResponse(
             url="/projects?error=Project+not+found", status_code=303
+        )
+
+    attachment = project_attachment_service.get_attachment(
+        db, org_id, coerce_uuid(attachment_id)
+    )
+    if (
+        not attachment
+        or attachment.entity_type != "PROJECT"
+        or attachment.entity_id != project.project_id
+    ):
+        return RedirectResponse(
+            url=(
+                f"/projects/{project.project_code}/attachments"
+                "?error=Attachment+not+found"
+            ),
+            status_code=303,
         )
 
     success, error = project_attachment_service.delete_attachment(

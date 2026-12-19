@@ -21,6 +21,13 @@ from app.api.deps import (
     require_organization_id,
     require_tenant_permission,
 )
+from app.api.expense_access import (
+    ensure_advance_access,
+    ensure_claim_access,
+    employee_for_new_record,
+    ensure_claim_decision_access,
+    signed_in_approver,
+)
 from app.api.idempotency import (
     build_cached_response,
     build_request_hash,
@@ -74,6 +81,7 @@ from app.schemas.expense import (
 )
 from app.services.common import PaginationParams
 from app.services.expense import ExpenseService
+from app.services.expense.service_advances import OwnAdvanceDecisionError
 from app.services.expense.expense_service import (
     ApproverAuthorityError,
     ExpenseClaimStatusError,
@@ -252,6 +260,13 @@ def create_expense_claim(
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Create an expense claim."""
+    employee_id = employee_for_new_record(
+        db,
+        organization_id,
+        auth,
+        payload.employee_id,
+        read_permission="expense:claims:read",
+    )
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -276,7 +291,7 @@ def create_expense_claim(
     try:
         claim = svc.create_claim(
             org_id=organization_id,
-            employee_id=payload.employee_id,
+            employee_id=employee_id,
             claim_date=payload.claim_date,
             purpose=payload.purpose,
             expense_period_start=payload.expense_period_start,
@@ -347,6 +362,7 @@ def update_expense_claim(
     db: Session = Depends(get_db_with_org),
 ):
     """Update an expense claim (only in draft status)."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     update_data = payload.model_dump(exclude_unset=True)
     claim = svc.update_claim(
@@ -362,10 +378,11 @@ def update_expense_claim(
 def delete_expense_claim(
     claim_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:claims:delete")),
+    auth: dict = Depends(require_tenant_permission("expense:claims:delete")),
     db: Session = Depends(get_db_with_org),
 ):
     """Delete an expense claim (only in draft status)."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     svc.delete_claim(organization_id, claim_id)
 
@@ -380,10 +397,11 @@ def add_claim_item(
     claim_id: UUID,
     payload: ExpenseClaimItemCreate,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
+    auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     db: Session = Depends(get_db_with_org),
 ):
     """Add an item to an expense claim."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     item = svc.add_claim_item(
         org_id=organization_id,
@@ -400,10 +418,11 @@ def remove_claim_item(
     claim_id: UUID,
     item_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
+    auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     db: Session = Depends(get_db_with_org),
 ):
     """Remove an item from an expense claim."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     svc.remove_claim_item(organization_id, claim_id, item_id)
 
@@ -423,6 +442,7 @@ def submit_claim(
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Submit an expense claim for approval."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -489,6 +509,8 @@ def approve_claim(
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Approve an expense claim."""
+    ensure_claim_decision_access(db, organization_id, auth, claim_id)
+    approver = signed_in_approver(db, organization_id, auth, payload.approver_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -523,7 +545,7 @@ def approve_claim(
         claim = svc.approve_claim(
             org_id=organization_id,
             claim_id=claim_id,
-            approver_id=payload.approver_id,
+            approver_id=approver,
             approved_amounts=approved_amounts,
             notes=payload.notes,
             actor_id=auth_person_id(auth),
@@ -593,6 +615,8 @@ def reject_claim(
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Reject an expense claim."""
+    ensure_claim_decision_access(db, organization_id, auth, claim_id)
+    approver = signed_in_approver(db, organization_id, auth, payload.approver_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -613,7 +637,7 @@ def reject_claim(
         claim = svc.reject_claim(
             org_id=organization_id,
             claim_id=claim_id,
-            approver_id=payload.approver_id,
+            approver_id=approver,
             reason=payload.reason,
             actor_id=auth_person_id(auth),
         )
@@ -660,6 +684,7 @@ def mark_claim_paid(
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Mark an expense claim as paid."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -735,6 +760,7 @@ def cancel_claim(
     reason: str | None = None,
 ):
     """Cancel an expense claim (DRAFT or SUBMITTED only)."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     try:
         claim = svc.cancel_claim(
@@ -759,6 +785,7 @@ def resubmit_claim(
     db: Session = Depends(get_db_with_org),
 ):
     """Resubmit a rejected expense claim (resets to DRAFT)."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
     svc = ExpenseService(db)
     try:
         claim = svc.resubmit_claim(
@@ -780,11 +807,13 @@ def link_advance_to_claim(
     payload: LinkAdvanceRequest,
     request: Request,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
+    auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     db: Session = Depends(get_db_with_org),
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Link a cash advance to an expense claim."""
+    ensure_claim_access(db, organization_id, auth, claim_id)
+    ensure_advance_access(db, organization_id, auth, payload.advance_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -882,14 +911,21 @@ def list_cash_advances(
 def create_cash_advance(
     payload: CashAdvanceCreate,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     db: Session = Depends(get_db_with_org),
 ):
     """Create a cash advance request."""
+    employee_id = employee_for_new_record(
+        db,
+        organization_id,
+        auth,
+        payload.employee_id,
+        read_permission="expense:advances:read",
+    )
     svc = ExpenseService(db)
     advance = svc.create_advance(
         org_id=organization_id,
-        employee_id=payload.employee_id,
+        employee_id=employee_id,
         request_date=payload.request_date,
         purpose=payload.purpose,
         requested_amount=payload.requested_amount,
@@ -919,10 +955,11 @@ def update_cash_advance(
     advance_id: UUID,
     payload: CashAdvanceUpdate,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     db: Session = Depends(get_db_with_org),
 ):
     """Update a cash advance (only in draft status)."""
+    ensure_advance_access(db, organization_id, auth, advance_id)
     svc = ExpenseService(db)
     update_data = payload.model_dump(exclude_unset=True)
     advance = svc.update_advance(organization_id, advance_id, **update_data)
@@ -933,10 +970,11 @@ def update_cash_advance(
 def delete_cash_advance(
     advance_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     db: Session = Depends(get_db_with_org),
 ):
     """Delete a cash advance (only in draft status)."""
+    ensure_advance_access(db, organization_id, auth, advance_id)
     svc = ExpenseService(db)
     svc.delete_advance(organization_id, advance_id)
 
@@ -946,10 +984,11 @@ def delete_cash_advance(
 def submit_advance(
     advance_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     db: Session = Depends(get_db_with_org),
 ):
     """Submit a cash advance for approval."""
+    ensure_advance_access(db, organization_id, auth, advance_id)
     svc = ExpenseService(db)
     advance = svc.submit_advance(organization_id, advance_id)
     return CashAdvanceRead.model_validate(advance)
@@ -959,23 +998,24 @@ def submit_advance(
 def approve_advance(
     advance_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:approve:tier1")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:approve:tier1")),
     approver_id: UUID | None = None,
     approved_amount: Decimal | None = None,
     db: Session = Depends(get_db_with_org),
 ):
     """Approve a cash advance."""
-    if approver_id is None:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST, detail="approver_id required"
-        )
+    ensure_advance_access(db, organization_id, auth, advance_id)
+    approver_id = signed_in_approver(db, organization_id, auth, approver_id)
     svc = ExpenseService(db)
-    advance = svc.approve_advance(
-        org_id=organization_id,
-        advance_id=advance_id,
-        approver_id=approver_id,
-        approved_amount=approved_amount,
-    )
+    try:
+        advance = svc.approve_advance(
+            org_id=organization_id,
+            advance_id=advance_id,
+            approver_id=approver_id,
+            approved_amount=approved_amount,
+        )
+    except OwnAdvanceDecisionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return CashAdvanceRead.model_validate(advance)
 
 
@@ -983,19 +1023,24 @@ def approve_advance(
 def reject_advance(
     advance_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:approve:tier1")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:approve:tier1")),
     approver_id: UUID | None = None,
     reason: str = Query(...),
     db: Session = Depends(get_db_with_org),
 ):
     """Reject a cash advance."""
+    ensure_advance_access(db, organization_id, auth, advance_id)
+    approver_id = signed_in_approver(db, organization_id, auth, approver_id)
     svc = ExpenseService(db)
-    advance = svc.reject_advance(
-        org_id=organization_id,
-        advance_id=advance_id,
-        approver_id=approver_id,
-        reason=reason,
-    )
+    try:
+        advance = svc.reject_advance(
+            org_id=organization_id,
+            advance_id=advance_id,
+            approver_id=approver_id,
+            reason=reason,
+        )
+    except OwnAdvanceDecisionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return CashAdvanceRead.model_validate(advance)
 
 
@@ -1004,10 +1049,11 @@ def disburse_advance(
     advance_id: UUID,
     payload: CashAdvanceDisburseRequest,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:disburse")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:disburse")),
     db: Session = Depends(get_db_with_org),
 ):
     """Disburse a cash advance."""
+    ensure_advance_access(db, organization_id, auth, advance_id)
     svc = ExpenseService(db)
     advance = svc.disburse_advance(
         org_id=organization_id,
@@ -1024,10 +1070,11 @@ def settle_advance(
     advance_id: UUID,
     payload: CashAdvanceSettleRequest,
     organization_id: UUID = Depends(require_organization_id),
-    _auth: dict = Depends(require_tenant_permission("expense:advances:settle")),
+    auth: dict = Depends(require_tenant_permission("expense:advances:settle")),
     db: Session = Depends(get_db_with_org),
 ):
     """Settle a cash advance."""
+    ensure_advance_access(db, organization_id, auth, advance_id)
     svc = ExpenseService(db)
     advance = svc.settle_advance(
         org_id=organization_id,

@@ -19,10 +19,11 @@ For backward compatibility, the original import path also works:
 """
 
 from fastapi import Request
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
 from app.schemas.bulk_actions import BulkActionRequest, BulkExportRequest
+from app.services import file_access
 from app.services.common import coerce_uuid
 from app.services.finance.ar.web.base import (
     # Data classes
@@ -99,32 +100,29 @@ class ARWebService(  # type: ignore[misc]
         attachment_id: str,
         auth: WebAuthContext,
         db: Session,
-    ) -> FileResponse | RedirectResponse:
-        """Download an attachment file."""
+    ) -> RedirectResponse:
+        """Download an attachment file via the authenticated /files route."""
         attachment = attachment_service.get(
             db,
             coerce_uuid(auth.organization_id),
             attachment_id,
         )
 
-        if not attachment or attachment.organization_id != coerce_uuid(
-            auth.organization_id
+        if (
+            not attachment
+            or attachment.organization_id != coerce_uuid(auth.organization_id)
+            or not file_access.module_attachment_ok(
+                auth, attachment.entity_type, file_access.AR_TYPES
+            )
         ):
             return RedirectResponse(
                 url="/finance/ar/invoices?error=Attachment+not+found", status_code=303
             )
 
-        file_path = attachment_service.get_file_path(attachment)
-
-        if not file_path.exists():
-            return RedirectResponse(
-                url="/finance/ar/invoices?error=File+not+found", status_code=303
-            )
-
-        return FileResponse(
-            path=str(file_path),
-            filename=attachment.file_name,
-            media_type=attachment.content_type,
+        # Files are stored in S3; stream through the authenticated /files route.
+        return RedirectResponse(
+            url=f"/files/attachments/{attachment_id}",
+            status_code=302,
         )
 
     def delete_attachment_response(
@@ -140,7 +138,13 @@ class ARWebService(  # type: ignore[misc]
             attachment_id,
         )
 
-        if not attachment or attachment.organization_id != auth.organization_id:
+        if (
+            not attachment
+            or attachment.organization_id != auth.organization_id
+            or not file_access.module_attachment_ok(
+                auth, attachment.entity_type, file_access.AR_TYPES, delete=True
+            )
+        ):
             return RedirectResponse(
                 url="/finance/ar/invoices?error=Attachment+not+found", status_code=303
             )

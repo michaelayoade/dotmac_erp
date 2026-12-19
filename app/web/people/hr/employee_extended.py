@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.models.people.hr import (
     DocumentType,
     Employee,
@@ -243,12 +244,10 @@ def download_document(
         raise HTTPException(status_code=404, detail="Document not found") from exc
 
     from fastapi.responses import StreamingResponse
-    from urllib.parse import quote
 
-    quoted = quote(resolved.filename)
     headers = {
-        "Content-Disposition": (
-            f"attachment; filename=\"{resolved.filename}\"; filename*=UTF-8''{quoted}"
+        "Content-Disposition": content_disposition(
+            "attachment", resolved.filename, "document"
         )
     }
     if resolved.content_length is not None:

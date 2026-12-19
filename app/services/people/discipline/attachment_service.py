@@ -17,6 +17,7 @@ from typing import BinaryIO
 
 from sqlalchemy.orm import Session
 
+from app.services.download_headers import content_disposition
 from app.errors import NotFoundError, ValidationError
 from app.models.people.discipline import CaseDocument, DisciplinaryCase, DocumentType
 from app.services.common import coerce_uuid
@@ -283,7 +284,9 @@ class DisciplineAttachmentService:
             or document.mime_type
             or "application/octet-stream",
             headers={
-                "Content-Disposition": (f'attachment; filename="{document.file_name}"'),
+                "Content-Disposition": content_disposition(
+                    "attachment", document.file_name, "document"
+                ),
                 "Content-Length": str(target.size_bytes),
             },
         )

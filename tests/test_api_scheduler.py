@@ -1,7 +1,15 @@
 import uuid
+
+import pytest
 from unittest.mock import patch
 
 from app.models.scheduler import ScheduledTask, ScheduleType
+
+
+@pytest.fixture
+def auth_headers(admin_headers):
+    """These routes need an administrator."""
+    return admin_headers
 
 
 class TestScheduledTasksAPI:

@@ -62,6 +62,10 @@ class ExpenseServiceError(Exception):
     pass
 
 
+class OwnAdvanceDecisionError(ExpenseServiceError):
+    """The decider is the person the advance belongs to."""
+
+
 class ExpenseCategoryNotFoundError(ExpenseServiceError):
     """Expense category not found."""
 
@@ -1238,6 +1242,28 @@ class ExpenseService:
         self.db.flush()
         return advance
 
+    def _refuse_own_advance(self, advance, approver_id) -> None:
+        """An advance is never decided by the person it belongs to."""
+        if approver_id is None or advance.employee_id is None:
+            return
+        if approver_id == advance.employee_id:
+            raise OwnAdvanceDecisionError("Cannot decide your own cash advance")
+        from app.models.people.hr.employee import Employee
+
+        people: dict[UUID, UUID | None] = {
+            row[0]: row[1]
+            for row in self.db.execute(
+                select(Employee.employee_id, Employee.person_id).where(
+                    Employee.employee_id.in_([approver_id, advance.employee_id])
+                )
+            ).all()
+        }
+        approver_person = people.get(approver_id)
+        if approver_person is not None and approver_person == people.get(
+            advance.employee_id
+        ):
+            raise OwnAdvanceDecisionError("Cannot decide your own cash advance")
+
     def approve_advance(
         self,
         org_id: UUID,
@@ -1248,6 +1274,7 @@ class ExpenseService:
     ) -> CashAdvance:
         """Approve a cash advance."""
         advance = self.get_advance(org_id, advance_id)
+        self._refuse_own_advance(advance, approver_id)
 
         if advance.status != CashAdvanceStatus.SUBMITTED:
             raise ExpenseServiceError(
@@ -1272,6 +1299,7 @@ class ExpenseService:
     ) -> CashAdvance:
         """Reject a cash advance."""
         advance = self.get_advance(org_id, advance_id)
+        self._refuse_own_advance(advance, approver_id)
 
         if advance.status != CashAdvanceStatus.SUBMITTED:
             raise ExpenseServiceError(

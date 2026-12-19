@@ -9,11 +9,12 @@ from app.schemas.scheduler import (
     ScheduledTaskUpdate,
 )
 from app.services import scheduler as scheduler_service
+from app.web.deps import require_admin_access
 
 router = APIRouter(
     prefix="/scheduler",
     tags=["scheduler"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_admin_access)],
 )
 
 

@@ -24,11 +24,12 @@ from app.services.finance.import_export.opening_balance import (
     get_opening_balance_template,
 )
 from app.services.upload_utils import get_env_max_bytes, write_upload_to_temp
+from app.web.deps import require_finance_admin
 
 router = APIRouter(
     prefix="/opening-balance",
     tags=["Opening Balance"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_finance_admin)],
 )
 
 

@@ -8,12 +8,14 @@ handler cannot open (the old ``expense_receipts/...`` key) fails here.
 from __future__ import annotations
 
 import json
+from urllib.parse import unquote
 from datetime import date
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from uuid import UUID, uuid4
 
+import pytest
 from dotmac_files import FileError
 from fastapi.responses import RedirectResponse, StreamingResponse
 from starlette.datastructures import Headers, UploadFile
@@ -99,7 +101,7 @@ def _submit_form(store, uploads, n_items=1):
     return response, created, db
 
 
-def _open(store, receipt_url, org_id, *, index=0, claim_org=ORG):
+def _open(store, receipt_url, org_id, *, index=0, claim_org=ORG, other_owner=False):
     item = MagicMock()
     item.receipt_url = receipt_url
     db = MagicMock()
@@ -118,6 +120,9 @@ def _open(store, receipt_url, org_id, *, index=0, claim_org=ORG):
         ),
         patch("dotmac_files.download_target", side_effect=store.download_target),
         patch("dotmac_files.open_object", side_effect=store.open_object),
+        patch(
+            "app.services.file_access.file_has_other_owner", return_value=other_owner
+        ),
     ):
         response = ExpenseClaimsWebService.claim_receipt_response(
             claim_id=str(uuid4()),
@@ -214,3 +219,41 @@ def test_other_organisation_cannot_open_the_receipt():
     leaked, _ = _open(store, receipt_url, OTHER_ORG, claim_org=OTHER_ORG)
     assert isinstance(leaked, RedirectResponse)
     assert "Receipt+not+found" in leaked.headers["location"]
+
+
+def _disposition(upload_name):
+    store = FakeStore()
+    _, created, _ = _submit_form(store, [_upload(upload_name)])
+    receipt_url = created.call_args.kwargs["items"][0]["receipt_url"]
+    opened, _ = _open(store, receipt_url, ORG)
+    assert isinstance(opened, StreamingResponse)
+    return opened.headers["content-disposition"]
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "receipt.pdf",
+        "Screenshot 2026-12-19 at 2.15.00\u202fPM.png",  # Mac: narrow no-break space
+        "Receipt \u2013 fuel.pdf",  # long dash
+        "\u20a65000.jpg",  # naira sign
+        'a"b\\c\r\nd.pdf',  # quotes, backslash, CR/LF
+    ],
+)
+def test_receipt_opens_for_any_stored_file_name(name):
+    header = _disposition(name)
+
+    header.encode("latin-1")  # the header stays Latin-1 safe
+    plain, _, extended = header.partition("; filename*=UTF-8''")
+    assert plain.startswith('inline; filename="') and plain.endswith('"')
+    plain_name = plain[len('inline; filename="') : -1]
+    assert plain_name.isascii() and plain_name.isprintable()
+    assert not any(c in plain_name for c in '"\\\r\n')
+    assert unquote(extended) == name  # the real name is kept, percent-encoded
+    assert "\r" not in header and "\n" not in header
+
+
+def test_plain_name_is_unchanged_for_an_ordinary_file():
+    assert _disposition("receipt.pdf") == (
+        "inline; filename=\"receipt.pdf\"; filename*=UTF-8''receipt.pdf"
+    )

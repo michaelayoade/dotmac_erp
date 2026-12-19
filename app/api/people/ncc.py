@@ -14,11 +14,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_with_org, require_organization_id, require_tenant_auth
 from app.services.people.hr.ncc_staff_report import NccStaffReportService
+from app.web.deps import require_hr_access
 
 router = APIRouter(
     prefix="/hr/ncc",
     tags=["people-ncc"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

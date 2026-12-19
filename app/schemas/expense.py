@@ -12,7 +12,7 @@ from datetime import date, datetime
 from decimal import Decimal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.config import settings
 from app.models.expense import (
@@ -113,7 +113,17 @@ class ExpenseClaimItemBase(BaseModel):
 class ExpenseClaimItemCreate(ExpenseClaimItemBase):
     """Create expense claim item request."""
 
-    pass
+    @field_validator("receipt_url")
+    @classmethod
+    def _typed_receipt_is_a_link(cls, value: str | None) -> str | None:
+        from app.services.expense.receipt_files import (
+            TYPED_RECEIPT_MESSAGE,
+            typed_receipt_ok,
+        )
+
+        if not typed_receipt_ok(value):
+            raise ValueError(TYPED_RECEIPT_MESSAGE)
+        return value
 
 
 class ExpenseClaimItemRead(ExpenseClaimItemBase):
@@ -267,7 +277,7 @@ class LinkAdvanceRequest(BaseModel):
     """Link cash advance to expense claim."""
 
     advance_id: UUID
-    amount_to_adjust: Decimal
+    amount_to_adjust: Decimal = Field(gt=0)
 
 
 class MarkPaidRequest(BaseModel):

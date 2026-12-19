@@ -15,6 +15,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Request,
     UploadFile,
     status,
 )
@@ -46,13 +47,49 @@ from app.schemas.people.discipline import (
     ScheduleHearingRequest,
 )
 from app.services.people.discipline import DisciplineService
+from app.web.deps import (
+    WebAuthContext,
+    require_discipline_cases_create,
+    require_discipline_cases_read,
+    require_discipline_cases_update,
+    require_discipline_workflow_manage,
+)
 
 logger = logging.getLogger(__name__)
+
+
+_CASE_RECORD_WRITES = (
+    "/cases/{case_id}",
+    "/witnesses",
+    "/documents",
+    "/documents/{document_id}",
+)
+
+
+def require_discipline_api_access(
+    request: Request,
+    auth: WebAuthContext = Depends(require_discipline_cases_read),
+) -> WebAuthContext:
+    """Same permissions as the pages: read to view; create, update or workflow."""
+    if request.method in {"GET", "HEAD", "OPTIONS"}:
+        return auth
+    path = request.scope["route"].path
+    if path.endswith("/discipline/cases"):
+        require_discipline_cases_create(auth)
+    elif path.endswith(_CASE_RECORD_WRITES):
+        require_discipline_cases_update(auth)
+    else:
+        require_discipline_workflow_manage(auth)
+    return auth
+
 
 router = APIRouter(
     prefix="/discipline",
     tags=["discipline"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[
+        Depends(require_tenant_auth),
+        Depends(require_discipline_api_access),
+    ],
 )
 
 
@@ -450,6 +487,7 @@ def download_document(
     document_id: UUID,
     org_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
+    _auth: WebAuthContext = Depends(require_discipline_cases_read),
 ):
     """Download a document from a disciplinary case."""
 

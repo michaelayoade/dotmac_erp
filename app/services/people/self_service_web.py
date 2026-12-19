@@ -113,6 +113,20 @@ from app.web.deps import WebAuthContext, base_context
 
 logger = logging.getLogger(__name__)
 
+
+def _storage_errors() -> tuple[type[BaseException], ...]:
+    """Errors that mean the object store, not the code, failed."""
+    from minio.error import MinioException
+    from urllib3.exceptions import HTTPError
+
+    from app.services.file_upload import FileStorageError
+
+    return (FileStorageError, OSError, HTTPError, MinioException)
+
+
+# ExpenseClaimItem.receipt_url is String(500).
+_RECEIPT_URL_MAX_LENGTH = 500
+
 ERP_PERSONAL_RECORDS_URL = "/people/self/tax-info?focus=personal-details"
 
 
@@ -590,10 +604,11 @@ class SelfServiceWebService:
     ):
         from fastapi.responses import StreamingResponse
 
-        quoted = quote(filename)
+        from app.services.download_headers import content_disposition
+
         headers = {
-            "Content-Disposition": (
-                f"attachment; filename=\"{filename}\"; filename*=UTF-8''{quoted}"
+            "Content-Disposition": content_disposition(
+                "attachment", filename, "download"
             )
         }
         if content_length is not None:
@@ -3202,6 +3217,18 @@ class SelfServiceWebService:
                 status_code=400, detail="At least one expense item is required"
             )
 
+        from app.services.expense.receipt_files import (
+            TYPED_RECEIPT_MESSAGE,
+            typed_receipt_ok,
+        )
+
+        # A typed value may only be a web link; a stored file is attached.
+        if receipt_url and not typed_receipt_ok(str(receipt_url)):
+            return RedirectResponse(
+                url=f"/people/self/expenses?error={quote(TYPED_RECEIPT_MESSAGE)}",
+                status_code=303,
+            )
+
         resolved_receipt_urls: list[str] = []
         if receipt_url and str(receipt_url).strip():
             resolved_receipt_urls.append(str(receipt_url).strip())
@@ -3214,18 +3241,64 @@ class SelfServiceWebService:
             if isinstance(f, UploadFile) and getattr(f, "filename", None)
         )
 
+        # Check the amounts and the approver before storing any file, so a
+        # refused claim leaves nothing in storage.
+        resolved_items: list[dict] = []
+        for item in items:
+            try:
+                amount = Decimal(str(item["claimed_amount"]))
+            except (InvalidOperation, TypeError, KeyError) as exc:
+                raise HTTPException(
+                    status_code=400, detail="Invalid claimed amount"
+                ) from exc
+            resolved_items.append(
+                {
+                    "expense_date": expense_date,
+                    "category_id": coerce_uuid(item["category_id"]),
+                    "description": str(item["description"]).strip(),
+                    "claimed_amount": amount,
+                    "receipt_url": None,
+                    "receipt_number": receipt_number.strip()
+                    if receipt_number
+                    else None,
+                }
+            )
+
+        resolved_approver_id = (
+            coerce_uuid(requested_approver_id) if requested_approver_id else None
+        )
+        self._validate_expense_approver_selection(db, org_id, resolved_approver_id)
+
+        def _redirect_error(message: str) -> RedirectResponse:
+            return RedirectResponse(
+                url=f"/people/self/expenses?error={quote(message)}",
+                status_code=303,
+            )
+
+        # Each staged id has a fixed length (a UUID), so the 500-character
+        # column limit can be checked before anything is uploaded.
+        if resolved_receipt_urls and len(resolved_receipt_urls[0]) > (
+            _RECEIPT_URL_MAX_LENGTH
+        ):
+            return _redirect_error("The receipt link is too long. Use a shorter link.")
+        projected = resolved_receipt_urls + [str(UUID(int=0))] * len(upload_files)
+        projected_value = projected[0] if len(projected) == 1 else json.dumps(projected)
+        if projected and len(projected_value) > _RECEIPT_URL_MAX_LENGTH:
+            return _redirect_error(
+                "Too many receipts on one claim. Attach fewer files and try again."
+            )
+
         if upload_files:
             # Receipts are dotmac-files tenant records staged in this
             # claim's transaction (the same step as the mobile API, the
             # claim service and fleet), so the download handler can open
-            # them. receipt_url holds the bare file id. Validation or
-            # storage failures redirect back with a user-visible message
-            # instead of a 500. Cleanup is the module's: roll the
-            # transaction back so no tenant file record survives; any
-            # object already written is an orphan for orphan
-            # reconciliation (no direct provider delete from here).
+            # them. receipt_url holds the bare file id. A rejected file or a
+            # storage outage redirects back with a user-visible message;
+            # any other error is re-raised. Cleanup is the module's: roll the transaction
+            # back so no tenant file record survives; an object already
+            # written is left in storage unreferenced (no direct provider
+            # delete from here).
             from app.services.expense.receipt_files import stage_receipt
-            from app.services.file_upload import FileStorageError
 
             try:
                 for upload in upload_files:
@@ -3238,56 +3311,36 @@ class SelfServiceWebService:
                         original_filename=upload.filename,
                     )
                     resolved_receipt_urls.append(str(prepared.id))
-            except FileUploadError as exc:
+            except _storage_errors() as exc:
                 db.rollback()
-                message = (
+                # Log the type only (the text may carry storage details).
+                logger.error("Expense receipt storage failed: %s", type(exc).__name__)
+                return _redirect_error(
                     "Receipt storage is unavailable. Please try again."
-                    if isinstance(exc, FileStorageError)
-                    else str(exc)
                 )
-                return RedirectResponse(
-                    url=f"/people/self/expenses?error={quote(message)}",
-                    status_code=303,
-                )
+            except FileUploadError as exc:
+                # Validation message meant for the user.
+                db.rollback()
+                return _redirect_error(str(exc))
             except Exception:
+                # A programming or database error is not a storage outage:
+                # roll back and let the normal handler log it.
                 db.rollback()
                 raise
 
+        resolved_receipt_url: str | None
+        if not resolved_receipt_urls:
+            resolved_receipt_url = None
+        elif len(resolved_receipt_urls) == 1:
+            resolved_receipt_url = resolved_receipt_urls[0]
+        else:
+            resolved_receipt_url = json.dumps(resolved_receipt_urls)
+
+        for resolved in resolved_items:
+            resolved["receipt_url"] = resolved_receipt_url
+
         try:
-            resolved_receipt_url: str | None
-            if not resolved_receipt_urls:
-                resolved_receipt_url = None
-            elif len(resolved_receipt_urls) == 1:
-                resolved_receipt_url = resolved_receipt_urls[0]
-            else:
-                resolved_receipt_url = json.dumps(resolved_receipt_urls)
-
-            resolved_items: list[dict] = []
-            for item in items:
-                try:
-                    amount = Decimal(str(item["claimed_amount"]))
-                except (InvalidOperation, TypeError, KeyError) as exc:
-                    raise HTTPException(
-                        status_code=400, detail="Invalid claimed amount"
-                    ) from exc
-                resolved_items.append(
-                    {
-                        "expense_date": expense_date,
-                        "category_id": coerce_uuid(item["category_id"]),
-                        "description": str(item["description"]).strip(),
-                        "claimed_amount": amount,
-                        "receipt_url": resolved_receipt_url,
-                        "receipt_number": receipt_number.strip()
-                        if receipt_number
-                        else None,
-                    }
-                )
-
             svc = ExpenseService(db, auth)
-            resolved_approver_id = (
-                coerce_uuid(requested_approver_id) if requested_approver_id else None
-            )
-            self._validate_expense_approver_selection(db, org_id, resolved_approver_id)
             claim = svc.create_claim(
                 org_id,
                 employee_id=employee_id,
@@ -3510,6 +3563,33 @@ class SelfServiceWebService:
             )
 
         self._validate_expense_approver_selection(db, org_id, requested_approver_id)
+
+        # Check every line before anything is written: a typed value may only
+        # be a web link or an entry already on that same line.
+        from urllib.parse import quote_plus
+
+        from app.services.expense.receipt_files import (
+            TYPED_RECEIPT_MESSAGE,
+            typed_receipt_ok,
+        )
+
+        current_by_item = {str(i.item_id): i.receipt_url for i in claim.items}
+        for item in items:
+            if item.get("remove"):
+                continue
+            existing = (
+                current_by_item.get(str(item["item_id"]))
+                if item.get("item_id")
+                else None
+            )
+            if not typed_receipt_ok(item.get("receipt_url"), existing):
+                return RedirectResponse(
+                    url=(
+                        f"/people/self/expenses/claims/{claim_id}/edit"
+                        f"?error={quote_plus(TYPED_RECEIPT_MESSAGE)}"
+                    ),
+                    status_code=302,
+                )
 
         try:
             svc.update_claim(

@@ -358,6 +358,10 @@ class FormEngineService:
         for field in fields:
             raw = answers.get(field.field_key)
             value, display, file_data = self._coerce_field_value(field, raw)
+            if file_data and file_data.get("file_url"):
+                self._check_form_file(
+                    form_version.organization_id, file_data["file_url"]
+                )
             if field.is_required and self._is_empty(value):
                 raise FormValidationError(f"{field.label} is required.")
             if not self._is_empty(value):
@@ -482,6 +486,35 @@ class FormEngineService:
         self.db.add(form)
         self.db.flush()
         return form
+
+    def _check_form_file(self, organization_id: uuid.UUID, file_url: str) -> None:
+        """A submitted file must be a staged upload of this organisation.
+
+        Only ``/files/form_attachments/{this org}/staged/{uuid}`` for a stored
+        file that no other record already holds is accepted.
+        """
+        from dotmac_files import FileError, download_target
+
+        from app.services import file_access
+        from app.tenancy import OrganizationTenantContext
+
+        again = FormValidationError("Please upload the file again.")
+        prefix = f"/files/form_attachments/{organization_id}/staged/"
+        if not file_url.startswith(prefix):
+            raise again
+        try:
+            file_id = uuid.UUID(file_url[len(prefix) :])
+        except ValueError:
+            raise again from None
+        if file_url != f"{prefix}{file_id}":
+            raise again
+        scope = OrganizationTenantContext.for_organization(organization_id).tenant_scope
+        try:
+            download_target(self.db, scope=scope, file_id=file_id)
+        except FileError:
+            raise again from None
+        if file_access.file_has_other_owner(self.db, organization_id, file_id):
+            raise again
 
     def _coerce_field_value(
         self, field: DynamicFormField, raw: Any

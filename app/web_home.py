@@ -16,6 +16,7 @@ from app.web.deps import (
     landing_content,
     optional_web_auth,
     require_finance_access,
+    require_inventory_access,
     require_web_auth,
 )
 
@@ -113,7 +114,7 @@ def help_center(
 @router.get("/operations/dashboard", tags=["web"], response_class=HTMLResponse)
 def operations_dashboard(
     request: Request,
-    auth: WebAuthContext = Depends(require_web_auth),
+    auth: WebAuthContext = Depends(require_inventory_access),
     db: Session = Depends(get_db),
 ):
     """Operations module dashboard with cross-module overview."""

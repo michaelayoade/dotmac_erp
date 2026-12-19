@@ -15,11 +15,12 @@ from sqlalchemy.orm import Session
 
 from app.api.deps import get_db_with_org, require_organization_id, require_tenant_auth
 from app.services.finance.rpt.ncc_financials import ncc_financials_context
+from app.web.deps import require_finance_access
 
 router = APIRouter(
     prefix="/ncc",
     tags=["finance-ncc"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_finance_access)],
 )
 
 

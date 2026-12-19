@@ -711,6 +711,11 @@ def client(db_session, monkeypatch):
     app.dependency_overrides[get_db_auth_bypass] = override_get_db_admin
     app.dependency_overrides[get_db_with_org] = override_get_db
     app.dependency_overrides[auth_deps_get_db] = override_get_db
+    # Web-style sign-in checks (used by routers that need a role) use the
+    # same test database.
+    from app.web.deps import get_db as web_deps_get_db
+
+    app.dependency_overrides[web_deps_get_db] = override_get_db
 
     # Optional: Convert sync endpoints to async wrappers to avoid threadpool usage.
     # This is fragile across FastAPI versions; keep it opt-in for stability.

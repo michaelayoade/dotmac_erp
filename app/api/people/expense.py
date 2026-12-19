@@ -11,7 +11,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from sqlalchemy.orm import Session
 
-from app.api.deps import get_db_with_org, require_organization_id, require_tenant_auth
+from app.api.expense_access import signed_in_approver
+from app.api.deps import (
+    get_db_with_org,
+    require_organization_id,
+    require_tenant_auth,
+    require_tenant_permission,
+)
 from app.api.idempotency import (
     build_cached_response,
     build_request_hash,
@@ -59,13 +65,17 @@ from app.schemas.people.expense import (
 )
 from app.services.common import PaginationParams
 from app.services.expense.limit_service import ExpenseLimitServiceError
+from app.services.people.expense.expense_service import OwnAdvanceDecisionError
 from app.services.finance.platform.idempotency import IdempotencyService
 from app.services.people.expense import ExpenseService
 
 router = APIRouter(
     prefix="/expenses",
     tags=["expenses"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[
+        Depends(require_tenant_permission("expense:access")),
+        Depends(require_tenant_permission("expense:claims:read")),
+    ],
 )
 
 
@@ -92,6 +102,7 @@ def auth_person_id(auth: dict) -> UUID | None:
 
 @router.get("/categories", response_model=ExpenseCategoryListResponse)
 def list_expense_categories(
+    _auth: dict = Depends(require_tenant_permission("expense:categories:read")),
     organization_id: UUID = Depends(require_organization_id),
     search: str | None = None,
     is_active: bool | None = None,
@@ -122,6 +133,7 @@ def list_expense_categories(
 )
 def create_expense_category(
     payload: ExpenseCategoryCreate,
+    _auth: dict = Depends(require_tenant_permission("expense:categories:manage")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -143,6 +155,7 @@ def create_expense_category(
 @router.get("/categories/{category_id}", response_model=ExpenseCategoryRead)
 def get_expense_category(
     category_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:categories:read")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -157,6 +170,7 @@ def get_expense_category(
 def update_expense_category(
     category_id: UUID,
     payload: ExpenseCategoryUpdate,
+    _auth: dict = Depends(require_tenant_permission("expense:categories:manage")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -170,6 +184,7 @@ def update_expense_category(
 @router.delete("/categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_expense_category(
     category_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:categories:manage")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -185,6 +200,7 @@ def delete_expense_category(
 
 @router.get("/claims", response_model=ExpenseClaimListResponse)
 def list_expense_claims(
+    _auth: dict = Depends(require_tenant_permission("expense:claims:read")),
     organization_id: UUID = Depends(require_organization_id),
     employee_id: UUID | None = None,
     status: str | None = None,
@@ -219,6 +235,7 @@ def list_expense_claims(
 def create_expense_claim(
     payload: ExpenseClaimCreate,
     request: Request,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:create")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
@@ -307,6 +324,7 @@ def create_expense_claim(
 @router.get("/claims/{claim_id}", response_model=ExpenseClaimRead)
 def get_expense_claim(
     claim_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:read")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -319,6 +337,7 @@ def get_expense_claim(
 def update_expense_claim(
     claim_id: UUID,
     payload: ExpenseClaimUpdate,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
@@ -338,6 +357,7 @@ def update_expense_claim(
 @router.delete("/claims/{claim_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_expense_claim(
     claim_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:delete")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -355,6 +375,7 @@ def delete_expense_claim(
 def add_claim_item(
     claim_id: UUID,
     payload: ExpenseClaimItemCreate,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -387,6 +408,7 @@ def add_claim_item(
 def remove_claim_item(
     claim_id: UUID,
     item_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -404,6 +426,7 @@ def remove_claim_item(
 def submit_claim(
     claim_id: UUID,
     request: Request,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:submit")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
@@ -470,12 +493,14 @@ def approve_claim(
     claim_id: UUID,
     payload: ExpenseClaimApprovalRequest,
     request: Request,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:approve:tier1")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Approve an expense claim."""
+    approver = signed_in_approver(db, organization_id, auth, payload.approver_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -496,7 +521,7 @@ def approve_claim(
         claim = svc.approve_claim(
             org_id=organization_id,
             claim_id=claim_id,
-            approver_id=payload.approver_id,
+            approver_id=approver,
             notes=payload.notes,
             actor_id=auth_person_id(auth),
         )
@@ -547,6 +572,7 @@ def approve_claim(
 def reject_claim(
     claim_id: UUID,
     request: Request,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:reject")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     approver_id: UUID | None = None,
@@ -555,6 +581,7 @@ def reject_claim(
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
 ):
     """Reject an expense claim."""
+    approver_id = signed_in_approver(db, organization_id, auth, approver_id)
     svc = ExpenseService(db)
     idempotency_key = require_idempotency_key(idempotency_key)
     request_hash = build_request_hash(
@@ -620,6 +647,7 @@ def reject_claim(
 def mark_claim_paid(
     claim_id: UUID,
     request: Request,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:reimburse")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     payment_reference: str | None = None,
@@ -700,6 +728,7 @@ def mark_claim_paid(
 @router.post("/claims/{claim_id}/cancel", response_model=ExpenseClaimRead)
 def cancel_claim(
     claim_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
@@ -728,6 +757,7 @@ def cancel_claim(
 @router.post("/claims/{claim_id}/resubmit", response_model=ExpenseClaimRead)
 def resubmit_claim(
     claim_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     organization_id: UUID = Depends(require_organization_id),
     auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
@@ -756,6 +786,7 @@ def link_advance_to_claim(
     claim_id: UUID,
     payload: LinkAdvanceRequest,
     request: Request,
+    _auth: dict = Depends(require_tenant_permission("expense:claims:update")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
     idempotency_key: str = Header(None, alias="Idempotency-Key"),
@@ -823,6 +854,7 @@ def link_advance_to_claim(
 
 @router.get("/advances", response_model=CashAdvanceListResponse)
 def list_cash_advances(
+    _auth: dict = Depends(require_tenant_permission("expense:advances:read")),
     organization_id: UUID = Depends(require_organization_id),
     employee_id: UUID | None = None,
     status: str | None = None,
@@ -856,6 +888,7 @@ def list_cash_advances(
 )
 def create_cash_advance(
     payload: CashAdvanceCreate,
+    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -879,6 +912,7 @@ def create_cash_advance(
 @router.get("/advances/{advance_id}", response_model=CashAdvanceRead)
 def get_cash_advance(
     advance_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:advances:read")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -891,6 +925,7 @@ def get_cash_advance(
 def update_cash_advance(
     advance_id: UUID,
     payload: CashAdvanceUpdate,
+    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -904,6 +939,7 @@ def update_cash_advance(
 @router.delete("/advances/{advance_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_cash_advance(
     advance_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:advances:create")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -916,40 +952,48 @@ def delete_cash_advance(
 @router.post("/advances/{advance_id}/approve", response_model=CashAdvanceRead)
 def approve_advance(
     advance_id: UUID,
+    auth: dict = Depends(require_tenant_permission("expense:advances:approve:tier1")),
     organization_id: UUID = Depends(require_organization_id),
     approver_id: UUID | None = None,
     approved_amount: Decimal | None = None,
     db: Session = Depends(get_db_with_org),
 ):
     """Approve a cash advance."""
-    if approver_id is None:
-        raise HTTPException(status_code=400, detail="approver_id required")
+    approver_id = signed_in_approver(db, organization_id, auth, approver_id)
     svc = ExpenseService(db)
-    advance = svc.approve_advance(
-        org_id=organization_id,
-        advance_id=advance_id,
-        approver_id=approver_id,
-        approved_amount=approved_amount,
-    )
+    try:
+        advance = svc.approve_advance(
+            org_id=organization_id,
+            advance_id=advance_id,
+            approver_id=approver_id,
+            approved_amount=approved_amount,
+        )
+    except OwnAdvanceDecisionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return CashAdvanceRead.model_validate(advance)
 
 
 @router.post("/advances/{advance_id}/reject", response_model=CashAdvanceRead)
 def reject_advance(
     advance_id: UUID,
+    auth: dict = Depends(require_tenant_permission("expense:advances:approve:tier1")),
     organization_id: UUID = Depends(require_organization_id),
     approver_id: UUID | None = None,
     reason: str = Query(...),
     db: Session = Depends(get_db_with_org),
 ):
     """Reject a cash advance."""
+    approver_id = signed_in_approver(db, organization_id, auth, approver_id)
     svc = ExpenseService(db)
-    advance = svc.reject_advance(
-        org_id=organization_id,
-        advance_id=advance_id,
-        approver_id=approver_id,
-        reason=reason,
-    )
+    try:
+        advance = svc.reject_advance(
+            org_id=organization_id,
+            advance_id=advance_id,
+            approver_id=approver_id,
+            reason=reason,
+        )
+    except OwnAdvanceDecisionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
     return CashAdvanceRead.model_validate(advance)
 
 
@@ -957,6 +1001,7 @@ def reject_advance(
 def disburse_advance(
     advance_id: UUID,
     payload: CashAdvanceDisburseRequest,
+    _auth: dict = Depends(require_tenant_permission("expense:advances:disburse")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -976,6 +1021,7 @@ def disburse_advance(
 def settle_advance(
     advance_id: UUID,
     payload: CashAdvanceSettleRequest,
+    _auth: dict = Depends(require_tenant_permission("expense:advances:settle")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -998,6 +1044,7 @@ def settle_advance(
 
 @router.get("/cards", response_model=CorporateCardListResponse)
 def list_corporate_cards(
+    _auth: dict = Depends(require_tenant_permission("expense:cards:read")),
     organization_id: UUID = Depends(require_organization_id),
     employee_id: UUID | None = None,
     is_active: bool | None = None,
@@ -1026,6 +1073,7 @@ def list_corporate_cards(
 )
 def create_corporate_card(
     payload: CorporateCardCreate,
+    _auth: dict = Depends(require_tenant_permission("expense:cards:manage")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1052,6 +1100,7 @@ def create_corporate_card(
 @router.get("/cards/{card_id}", response_model=CorporateCardRead)
 def get_corporate_card(
     card_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:cards:read")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1064,6 +1113,7 @@ def get_corporate_card(
 def update_corporate_card(
     card_id: UUID,
     payload: CorporateCardUpdate,
+    _auth: dict = Depends(require_tenant_permission("expense:cards:manage")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1077,6 +1127,7 @@ def update_corporate_card(
 @router.delete("/cards/{card_id}", status_code=status.HTTP_204_NO_CONTENT)
 def deactivate_corporate_card(
     card_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:cards:manage")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1092,6 +1143,7 @@ def deactivate_corporate_card(
 
 @router.get("/transactions", response_model=CardTransactionListResponse)
 def list_card_transactions(
+    _auth: dict = Depends(require_tenant_permission("expense:cards:transactions:read")),
     organization_id: UUID = Depends(require_organization_id),
     card_id: UUID | None = None,
     status: str | None = None,
@@ -1129,6 +1181,9 @@ def list_card_transactions(
 )
 def create_card_transaction(
     payload: CardTransactionCreate,
+    _auth: dict = Depends(
+        require_tenant_permission("expense:cards:transactions:reconcile")
+    ),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1155,6 +1210,7 @@ def create_card_transaction(
 @router.get("/transactions/{transaction_id}", response_model=CardTransactionRead)
 def get_card_transaction(
     transaction_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:cards:transactions:read")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1169,6 +1225,9 @@ def get_card_transaction(
 def update_card_transaction(
     transaction_id: UUID,
     payload: CardTransactionUpdate,
+    _auth: dict = Depends(
+        require_tenant_permission("expense:cards:transactions:reconcile")
+    ),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1184,6 +1243,9 @@ def update_card_transaction(
 def match_transaction(
     transaction_id: UUID,
     payload: MatchTransactionRequest,
+    _auth: dict = Depends(
+        require_tenant_permission("expense:cards:transactions:reconcile")
+    ),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1204,6 +1266,7 @@ def match_transaction(
 
 @router.get("/stats")
 def get_expense_stats(
+    _auth: dict = Depends(require_tenant_permission("expense:reports:read")),
     organization_id: UUID = Depends(require_organization_id),
     db: Session = Depends(get_db_with_org),
 ):
@@ -1215,6 +1278,7 @@ def get_expense_stats(
 @router.get("/employees/{employee_id}/summary")
 def get_employee_expense_summary(
     employee_id: UUID,
+    _auth: dict = Depends(require_tenant_permission("expense:reports:read")),
     organization_id: UUID = Depends(require_organization_id),
     year: int | None = None,
     month: int | None = None,

@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.services import formatters as _date_formatters
 from app.services.formatting_context import resolve_from_org
 from app.api.deps import get_db_with_org, require_organization_id, require_tenant_auth
+from app.web.deps import require_hr_access
 from app.models.people.payroll.payroll_entry import PayrollEntryStatus
 from app.models.finance.core_org.organization import Organization
 from app.models.people.payroll.salary_component import (
@@ -64,7 +65,7 @@ from app.services.people.payroll import (
 router = APIRouter(
     prefix="/payroll",
     tags=["payroll"],
-    dependencies=[Depends(require_tenant_auth)],
+    dependencies=[Depends(require_tenant_auth), Depends(require_hr_access)],
 )
 
 

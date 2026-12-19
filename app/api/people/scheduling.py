@@ -8,6 +8,7 @@ from datetime import date
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.deps import (
@@ -16,6 +17,7 @@ from app.api.deps import (
     require_organization_id,
     require_tenant_auth,
 )
+from app.models.people.hr.employee import Employee
 from app.models.people.scheduling import RotationType, ScheduleStatus, SwapRequestStatus
 from app.schemas.people.scheduling import (
     GenerateScheduleResult,
@@ -54,6 +56,7 @@ from app.schemas.people.scheduling import (
     WorkScheduleRead,
 )
 from app.services.common import PaginationParams
+from app.web.deps import WebAuthContext, require_hr_access, require_web_auth
 from app.services.people.scheduling import (
     ScheduleGenerator,
     ScheduleWorkspaceService,
@@ -171,13 +174,20 @@ router = APIRouter(
     dependencies=[Depends(require_tenant_auth)],
 )
 
+# The schedule workspace uses the work-schedule routes below, which
+# are open to people with schedule permission but no HR access; the
+# rest of this router is for HR managers.
+HR_ACCESS = [Depends(require_hr_access)]
+
 
 # =============================================================================
 # Shift Patterns
 # =============================================================================
 
 
-@router.get("/patterns", response_model=ShiftPatternListResponse)
+@router.get(
+    "/patterns", response_model=ShiftPatternListResponse, dependencies=HR_ACCESS
+)
 def list_patterns(
     organization_id: UUID = Depends(require_organization_id),
     search: str | None = None,
@@ -205,7 +215,10 @@ def list_patterns(
 
 
 @router.post(
-    "/patterns", response_model=ShiftPatternRead, status_code=status.HTTP_201_CREATED
+    "/patterns",
+    response_model=ShiftPatternRead,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=HR_ACCESS,
 )
 def create_pattern(
     payload: ShiftPatternCreate,
@@ -239,7 +252,9 @@ def create_pattern(
         handle_scheduling_error(e)
 
 
-@router.get("/patterns/{pattern_id}", response_model=ShiftPatternRead)
+@router.get(
+    "/patterns/{pattern_id}", response_model=ShiftPatternRead, dependencies=HR_ACCESS
+)
 def get_pattern(
     pattern_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
@@ -255,7 +270,9 @@ def get_pattern(
         handle_scheduling_error(e)
 
 
-@router.patch("/patterns/{pattern_id}", response_model=ShiftPatternRead)
+@router.patch(
+    "/patterns/{pattern_id}", response_model=ShiftPatternRead, dependencies=HR_ACCESS
+)
 def update_pattern(
     pattern_id: UUID,
     payload: ShiftPatternUpdate,
@@ -269,7 +286,11 @@ def update_pattern(
     return ShiftPatternRead.model_validate(pattern)
 
 
-@router.delete("/patterns/{pattern_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/patterns/{pattern_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=HR_ACCESS,
+)
 def delete_pattern(
     pattern_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
@@ -285,7 +306,9 @@ def delete_pattern(
 # =============================================================================
 
 
-@router.get("/assignments", response_model=PatternAssignmentListResponse)
+@router.get(
+    "/assignments", response_model=PatternAssignmentListResponse, dependencies=HR_ACCESS
+)
 def list_assignments(
     organization_id: UUID = Depends(require_organization_id),
     department_id: UUID | None = None,
@@ -320,6 +343,7 @@ def list_assignments(
     "/assignments",
     response_model=PatternAssignmentRead,
     status_code=status.HTTP_201_CREATED,
+    dependencies=HR_ACCESS,
 )
 def create_assignment(
     payload: PatternAssignmentCreate,
@@ -341,7 +365,7 @@ def create_assignment(
     return PatternAssignmentRead.model_validate(assignment)
 
 
-@router.post("/assignments/bulk")
+@router.post("/assignments/bulk", dependencies=HR_ACCESS)
 def bulk_create_assignments(
     payload: PatternAssignmentBulkCreate,
     organization_id: UUID = Depends(require_organization_id),
@@ -361,7 +385,11 @@ def bulk_create_assignments(
     return result
 
 
-@router.get("/assignments/{assignment_id}", response_model=PatternAssignmentRead)
+@router.get(
+    "/assignments/{assignment_id}",
+    response_model=PatternAssignmentRead,
+    dependencies=HR_ACCESS,
+)
 def get_assignment(
     assignment_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
@@ -374,7 +402,11 @@ def get_assignment(
     )
 
 
-@router.patch("/assignments/{assignment_id}", response_model=PatternAssignmentRead)
+@router.patch(
+    "/assignments/{assignment_id}",
+    response_model=PatternAssignmentRead,
+    dependencies=HR_ACCESS,
+)
 def update_assignment(
     assignment_id: UUID,
     payload: PatternAssignmentUpdate,
@@ -388,7 +420,11 @@ def update_assignment(
     return PatternAssignmentRead.model_validate(assignment)
 
 
-@router.delete("/assignments/{assignment_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/assignments/{assignment_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=HR_ACCESS,
+)
 def delete_assignment(
     assignment_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
@@ -404,7 +440,9 @@ def delete_assignment(
 # =============================================================================
 
 
-@router.get("/schedules", response_model=ShiftScheduleListResponse)
+@router.get(
+    "/schedules", response_model=ShiftScheduleListResponse, dependencies=HR_ACCESS
+)
 def list_schedules(
     organization_id: UUID = Depends(require_organization_id),
     department_id: UUID | None = None,
@@ -437,7 +475,9 @@ def list_schedules(
     )
 
 
-@router.post("/schedules/generate", response_model=GenerateScheduleResult)
+@router.post(
+    "/schedules/generate", response_model=GenerateScheduleResult, dependencies=HR_ACCESS
+)
 def generate_schedules(
     payload: ScheduleGenerateRequest,
     organization_id: UUID = Depends(require_organization_id),
@@ -456,7 +496,7 @@ def generate_schedules(
         handle_scheduling_error(e)
 
 
-@router.post("/schedules/publish")
+@router.post("/schedules/publish", dependencies=HR_ACCESS)
 def publish_schedules(
     payload: SchedulePublishRequest,
     organization_id: UUID = Depends(require_organization_id),
@@ -476,7 +516,7 @@ def publish_schedules(
     }
 
 
-@router.delete("/schedules/month")
+@router.delete("/schedules/month", dependencies=HR_ACCESS)
 def delete_month_schedules(
     department_id: UUID,
     year_month: str = Query(..., pattern=r"^\d{4}-\d{2}$"),
@@ -497,7 +537,9 @@ def delete_month_schedules(
     }
 
 
-@router.get("/schedules/{schedule_id}", response_model=ShiftScheduleRead)
+@router.get(
+    "/schedules/{schedule_id}", response_model=ShiftScheduleRead, dependencies=HR_ACCESS
+)
 def get_schedule(
     schedule_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
@@ -510,7 +552,9 @@ def get_schedule(
     )
 
 
-@router.patch("/schedules/{schedule_id}", response_model=ShiftScheduleRead)
+@router.patch(
+    "/schedules/{schedule_id}", response_model=ShiftScheduleRead, dependencies=HR_ACCESS
+)
 def update_schedule(
     schedule_id: UUID,
     payload: ShiftScheduleUpdate,
@@ -524,7 +568,11 @@ def update_schedule(
     return ShiftScheduleRead.model_validate(schedule)
 
 
-@router.delete("/schedules/{schedule_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete(
+    "/schedules/{schedule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    dependencies=HR_ACCESS,
+)
 def delete_schedule(
     schedule_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
@@ -865,7 +913,7 @@ def publish_work_schedule(
 # =============================================================================
 
 
-@router.get("/swaps", response_model=SwapRequestListResponse)
+@router.get("/swaps", response_model=SwapRequestListResponse, dependencies=HR_ACCESS)
 def list_swap_requests(
     organization_id: UUID = Depends(require_organization_id),
     status: SwapRequestStatus | None = None,
@@ -966,13 +1014,28 @@ def get_pending_acceptance(
 def get_swap_request(
     request_id: UUID,
     organization_id: UUID = Depends(require_organization_id),
+    web_auth: WebAuthContext = Depends(require_web_auth),
+    auth: dict = Depends(require_tenant_auth),
     db: Session = Depends(get_db_with_org),
 ):
-    """Get a swap request by ID."""
+    """Get a swap request: HR managers, or the two people in it."""
     svc = SwapService(db)
-    return SwapRequestRead.model_validate(
-        svc.get_swap_request(organization_id, request_id)
-    )
+    swap = svc.get_swap_request(organization_id, request_id)
+    if not web_auth.has_module_access("people"):
+        person_id = auth.get("person_id")
+        me = (
+            db.scalar(
+                select(Employee.employee_id).where(
+                    Employee.organization_id == organization_id,
+                    Employee.person_id == UUID(str(person_id)),
+                )
+            )
+            if person_id
+            else None
+        )
+        if me is None or me not in (swap.requester_id, swap.target_employee_id):
+            raise HTTPException(status_code=404, detail="Swap request not found")
+    return SwapRequestRead.model_validate(swap)
 
 
 @router.post("/swaps/{request_id}/accept", response_model=SwapRequestRead)
