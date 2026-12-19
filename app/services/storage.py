@@ -43,6 +43,13 @@ def _is_missing_object_error(exc: Exception) -> bool:
     return getattr(exc, "code", None) in _MISSING_OBJECT_CODES
 
 
+def provider_errors() -> tuple[type[BaseException], ...]:
+    """Errors that mean the object store, not the code, failed."""
+    from minio.error import MinioException
+
+    return (OSError, urllib3.exceptions.HTTPError, MinioException)
+
+
 # ---------------------------------------------------------------------------
 # Module-level singleton
 # ---------------------------------------------------------------------------

@@ -116,12 +116,10 @@ logger = logging.getLogger(__name__)
 
 def _storage_errors() -> tuple[type[BaseException], ...]:
     """Errors that mean the object store, not the code, failed."""
-    from minio.error import MinioException
-    from urllib3.exceptions import HTTPError
-
     from app.services.file_upload import FileStorageError
+    from app.services.storage import provider_errors
 
-    return (FileStorageError, OSError, HTTPError, MinioException)
+    return (FileStorageError, *provider_errors())
 
 
 # ExpenseClaimItem.receipt_url is String(500).
