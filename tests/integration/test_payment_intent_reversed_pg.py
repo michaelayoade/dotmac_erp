@@ -72,3 +72,79 @@ def test_the_revision_can_be_produced_offline():
     )
     assert result.returncode == 0, result.stderr[-800:]
     assert "ADD VALUE IF NOT EXISTS 'REVERSED'" in result.stdout
+
+
+def test_stepping_down_and_up_again_keeps_the_label_and_rows_insertable(engine):
+    import importlib.util
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = next(
+        (ROOT / "alembic" / "versions").glob("20261220_payment_intent_reversed.py")
+    )
+    spec = importlib.util.spec_from_file_location("_pi_reversed_revision", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    with engine.connect() as conn:
+        with Operations.context(MigrationContext.configure(conn)):
+            module.downgrade()  # a no-op: enum labels are not removed
+            module.upgrade()  # again, over a head that already has it
+        conn.commit()
+    assert "REVERSED" in _labels(engine)
+
+    # A row can be written with the label through the model.
+    import uuid
+
+    from sqlalchemy import delete
+    from sqlalchemy.orm import sessionmaker
+
+    from app.models.finance.core_org.organization import Organization
+    from app.models.finance.payments.payment_intent import (
+        PaymentIntent,
+        PaymentIntentStatus,
+    )
+    from tests.integration.test_expense_payout_single_pg import _fill
+
+    org_id = uuid.uuid4()
+    with sessionmaker(bind=engine)() as db:
+        db.execute(text("SET LOCAL app.bypass_rls = 'true'"))
+        db.execute(text("SET LOCAL session_replication_role = 'replica'"))
+        try:
+            db.add(
+                Organization(
+                    organization_id=org_id,
+                    organization_code=f"REV-{uuid.uuid4().hex[:8].upper()}",
+                    legal_name="Label Canary",
+                    functional_currency_code="NGN",
+                    presentation_currency_code="NGN",
+                    fiscal_year_end_month=12,
+                    fiscal_year_end_day=31,
+                    is_active=True,
+                )
+            )
+            db.flush()
+            db.add(
+                _fill(
+                    PaymentIntent,
+                    organization_id=org_id,
+                    status=PaymentIntentStatus.REVERSED,
+                    paystack_reference=f"REV-{uuid.uuid4().hex[:8]}",
+                )
+            )
+            db.flush()
+            stored = db.scalar(
+                text(
+                    "SELECT status::text FROM payments.payment_intent "
+                    "WHERE organization_id = :o"
+                ),
+                {"o": org_id},
+            )
+            assert stored == "REVERSED"
+        finally:
+            db.rollback()
+            db.execute(
+                delete(PaymentIntent).where(PaymentIntent.organization_id == org_id)
+            )
