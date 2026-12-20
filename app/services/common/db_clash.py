@@ -7,7 +7,7 @@ again; it is never turned into a verdict, a flag or a partial record.
 
 from __future__ import annotations
 
-CLASH_SQLSTATES = frozenset({"40P01", "40001", "55P03"})
+CLASH_SQLSTATES = frozenset({"40P01", "40001", "55P03", "57014"})
 
 
 def is_db_clash(error: BaseException | None) -> bool:

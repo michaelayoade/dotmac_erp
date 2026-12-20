@@ -587,3 +587,185 @@ def test_a_clash_rolls_back_one_intent_in_the_task_and_is_tried_again(
     states = _states(world, claim_ids)
     assert {s[2] for s in states.values()} == {S.COMPLETED}
     assert _wrong_records(world, claim_ids) == []
+
+
+# ---------------------------------------------------------------------------
+# A statement that waits past its timeout is a clash too
+# ---------------------------------------------------------------------------
+
+
+def test_a_notice_that_waits_on_a_held_row_lock_until_the_timeout_records_nothing(
+    ledger,
+):
+    import threading
+
+    world = ledger
+    claim_id, intent_id, reference, code = _one_payout(world)
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder() -> None:
+        with world.sessions() as db:
+            _bypass(db)
+            db.execute(
+                select(ExpenseClaim.claim_id)
+                .where(ExpenseClaim.claim_id == claim_id)
+                .with_for_update()
+            ).all()
+            held.set()
+            release.wait(timeout=30)
+            db.rollback()
+
+    thread = threading.Thread(target=holder, daemon=True)
+    thread.start()
+    assert held.wait(timeout=15)
+
+    inner = _success(world, reference, code)
+
+    def short_timeout(db: Session) -> str:
+        db.execute(sa.text("SET LOCAL statement_timeout = '700ms'"))
+        return inner(db)
+
+    try:
+        result = _run_together(world, [short_timeout])[0]
+    finally:
+        release.set()
+        thread.join(timeout=15)
+
+    assert isinstance(result, BaseException)
+    assert is_db_clash(result)
+    claim_status, journal, intent_status, response = _states(world, [claim_id])[
+        claim_id
+    ]
+    assert claim_status == ExpenseClaimStatus.APPROVED
+    assert journal is None
+    assert intent_status == S.PROCESSING
+    assert "needs_finance" not in response
+    assert _webhooks(world, reference) == []
+    assert _journals(world) == []
+
+    assert _ok(_run_together(world, [_success(world, reference, code)])[0]) == (
+        "PROCESSED"
+    )
+    claim_status, journal, intent_status, _ = _states(world, [claim_id])[claim_id]
+    assert (claim_status, intent_status) == (ExpenseClaimStatus.PAID, S.COMPLETED)
+    assert journal is not None
+    assert _wrong_records(world, [claim_id]) == []
+
+
+# ---------------------------------------------------------------------------
+# The check button leaves nothing half saved when the database stops it
+# ---------------------------------------------------------------------------
+
+
+def _check_button(world, claim_id: uuid.UUID):
+    from types import SimpleNamespace
+
+    from app.web.finance.payments import reimburse_expense_reset_intent
+
+    def job(db: Session) -> Any:
+        auth = SimpleNamespace(organization_id=world.org_id)
+        return reimburse_expense_reset_intent(
+            str(claim_id), reason=None, force=False, auth=auth, db=db
+        )
+
+    return _ok(_run_together(world, [job])[0])
+
+
+@pytest.mark.parametrize(
+    "where",
+    [
+        "mark_paid_replaced",
+        "reimbursement_posting",
+        "fee_posting",
+        "ledger_post",
+        "ledger_hook",
+    ],
+)
+def test_the_check_button_leaves_nothing_half_saved_on_a_clash_in_a_success(
+    ledger, monkeypatch, where
+):
+    from types import SimpleNamespace
+
+    world = ledger
+    claim_id, intent_id, reference, code = _one_payout(world)
+    world.provider.sent[reference] = SimpleNamespace(
+        status="success",
+        transfer_code=code,
+        reference=reference,
+        amount=500000,
+        currency="NGN",
+        recipient_code="RCP_x",
+        reason=None,
+        fee=FEE_KOBO,
+        completed_at=None,
+    )
+    with monkeypatch.context() as clashing:
+        _patch_clash(clashing, where)
+        response = _check_button(world, claim_id)
+    assert "error=" in response.headers["location"]
+    claim_status, journal, intent_status, response_data = _states(world, [claim_id])[
+        claim_id
+    ]
+    assert claim_status == ExpenseClaimStatus.APPROVED
+    assert journal is None
+    assert intent_status == S.PROCESSING
+    assert "needs_finance" not in response_data
+    assert _journals(world) == []
+
+    response = _check_button(world, claim_id)
+    assert "success=" in response.headers["location"]
+    assert _wrong_records(world, [claim_id]) == []
+    claim_status, journal, intent_status, _ = _states(world, [claim_id])[claim_id]
+    assert (claim_status, intent_status) == (ExpenseClaimStatus.PAID, S.COMPLETED)
+    assert journal is not None
+
+
+@pytest.mark.parametrize("where", ["reversal_posting", "fee_reversal_posting"])
+def test_the_check_button_leaves_nothing_half_saved_on_a_clash_in_a_return(
+    ledger, monkeypatch, where
+):
+    from types import SimpleNamespace
+
+    world = ledger
+    claim_id, intent_id, reference, code = _one_payout(world)
+    _ok(_run_together(world, [_success(world, reference, code)])[0])
+    before = len(_journals(world))
+    world.provider.sent[reference] = SimpleNamespace(
+        status="reversed",
+        transfer_code=code,
+        reference=reference,
+        amount=500000,
+        currency="NGN",
+        recipient_code="RCP_x",
+        reason="returned",
+        fee=None,
+        completed_at=None,
+    )
+    method = {
+        "reversal_posting": "post_expense_reimbursement_reversal",
+        "fee_reversal_posting": "post_transfer_fee_reversal",
+    }[where]
+    with monkeypatch.context() as clashing:
+        clashing.setattr(
+            ExpensePostingAdapter, method, staticmethod(_Raising(None, "", _clash()))
+        )
+        response = _check_button(world, claim_id)
+    assert "error=" in response.headers["location"]
+    claim_status, journal, intent_status, response_data = _states(world, [claim_id])[
+        claim_id
+    ]
+    assert claim_status == ExpenseClaimStatus.PAID
+    assert journal is not None
+    assert intent_status == S.COMPLETED
+    assert "reversal_posting_pending" not in response_data
+    assert len(_journals(world)) == before
+
+    response = _check_button(world, claim_id)
+    assert "success=" in response.headers["location"]
+    claim_status, journal, intent_status, response_data = _states(world, [claim_id])[
+        claim_id
+    ]
+    assert (claim_status, intent_status) == (ExpenseClaimStatus.APPROVED, S.REVERSED)
+    assert response_data["reversal_posting_pending"] is False
+    assert all(v == 0 for v in _net(world).values())

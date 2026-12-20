@@ -160,6 +160,7 @@ def reimburse_expense_reset_intent(
             status_code=303,
         )
     except Exception:
+        db.rollback()
         logger.exception(
             "Failed to reset expense reimbursement intent %s", expense_claim_id
         )
