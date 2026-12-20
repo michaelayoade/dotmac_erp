@@ -23,7 +23,11 @@ from app.config import settings
 from app.models.finance.payments.payment_intent import PaymentDirection, PaymentIntent
 from app.models.finance.payments.payment_webhook import PaymentWebhook, WebhookStatus
 from app.services.finance.payments.payment_service import PaymentService
-from app.services.finance.payments.paystack_client import PaystackClient, PaystackConfig
+from app.services.finance.payments.paystack_client import (
+    PaystackClient,
+    PaystackConfig,
+    extract_transfer_fee,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -372,8 +376,8 @@ class WebhookService:
         else:
             completed_at = datetime.now(UTC)
 
-        # Extract fee from webhook payload (Paystack uses 'fee' or 'fees')
-        fee_kobo = data.get("fee") or data.get("fees")
+        # Extract fee from webhook payload (field names live in one place)
+        fee_kobo = extract_transfer_fee(data)
 
         payment_svc.process_successful_transfer(
             intent=intent,

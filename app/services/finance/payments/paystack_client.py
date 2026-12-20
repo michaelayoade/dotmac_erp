@@ -93,6 +93,77 @@ def _safe_error_detail(response: httpx.Response) -> str:
     return f"{status}: {'; '.join(parts)}" if parts else status
 
 
+_FEE_FIELD_NAMES = ("fee", "fees")
+
+
+def extract_transfer_fee(data: dict[str, Any]) -> int | None:
+    """The transfer fee in kobo from a provider payload, if it carries one.
+
+    The one place the fee field names are listed.
+    """
+    for name in _FEE_FIELD_NAMES:
+        value = data.get(name)
+        if isinstance(value, bool):
+            continue
+        if isinstance(value, (int, float)) and value > 0:
+            return int(value)
+    return None
+
+
+_NOT_FOUND_MARKERS = ("transfer not found", "transfer_not_found")
+_NOT_A_VERDICT_STATUSES = frozenset({401, 403, 408, 429})
+_DUPLICATE_MARKERS = (
+    "duplicate_transfer_reference",
+    "reference already exists",
+    "duplicate",
+)
+
+
+def is_duplicate_reference(error: BaseException) -> bool:
+    """The provider says it already has a transfer under this reference."""
+    text = str(getattr(error, "message", None) or error).lower()
+    return any(marker in text for marker in _DUPLICATE_MARKERS)
+
+
+def is_transfer_not_found(error: BaseException) -> bool:
+    """The provider clearly says it has no transfer under this reference.
+
+    The one place this is decided. True only for an answered refusal that is
+    HTTP 404, or HTTP 400 / ``status: false`` whose text names a missing
+    transfer. Rate limits, authentication problems, timeouts, server errors,
+    transport failures and unreadable bodies are never not-found.
+    """
+    if not isinstance(error, PaystackError) or isinstance(error, PaystackUnreachable):
+        return False
+    status = error.status_code
+    if status in _NOT_A_VERDICT_STATUSES or (status is not None and status >= 500):
+        return False
+    if status == 404:
+        return True
+    text = str(error.message or "").lower()
+    if status is not None and status != 400:
+        return False
+    return any(marker in text for marker in _NOT_FOUND_MARKERS)
+
+
+def is_clear_refusal(error: BaseException) -> bool:
+    """The provider answered, and the answer says the request was refused.
+
+    A 4xx other than 401, 403, 408 or 429, or HTTP 200 with ``status: false``,
+    that is neither a duplicate-reference answer nor a timeout message.
+    """
+    if not isinstance(error, PaystackError) or isinstance(error, PaystackUnreachable):
+        return False
+    status = error.status_code
+    if status in _NOT_A_VERDICT_STATUSES:
+        return False
+    if status is not None and not (400 <= status < 500):
+        return False
+    if is_duplicate_reference(error):
+        return False
+    return "timed out" not in str(error.message or "").lower()
+
+
 @dataclass
 class PaystackConfig:
     """Configuration for Paystack API."""
@@ -702,17 +773,26 @@ class PaystackClient:
         except httpx.RequestError as e:
             logger.error(f"Paystack request error: {e}")
             raise PaystackUnreachable(f"Request failed: {str(e)}")
+        except ValueError as e:
+            raise PaystackUnreachable("Unreadable transfer answer") from e
+        if not isinstance(data, dict):
+            raise PaystackUnreachable("Unreadable transfer answer")
         if not data.get("status"):
             raise PaystackError(data.get("message", "Initiate transfer failed"))
 
-        d = data["data"]
-        return InitiateTransferResponse(
-            transfer_code=d["transfer_code"],
-            reference=d["reference"],
-            status=d["status"],
-            amount=d["amount"],
-            currency=d["currency"],
-        )
+        try:
+            d = data["data"]
+            return InitiateTransferResponse(
+                transfer_code=d["transfer_code"],
+                reference=d["reference"],
+                status=d["status"],
+                amount=d["amount"],
+                currency=d["currency"],
+            )
+        except (KeyError, TypeError) as e:
+            # The provider said yes but the answer cannot be read: nothing
+            # may be concluded from it, in either direction.
+            raise PaystackUnreachable("Incomplete transfer answer") from e
 
     def verify_transfer(self, reference: str) -> VerifyTransferResponse:
         """
@@ -741,21 +821,28 @@ class PaystackClient:
         except httpx.RequestError as e:
             logger.error(f"Paystack request error: {e}")
             raise PaystackUnreachable(f"Request failed: {str(e)}")
+        except ValueError as e:
+            raise PaystackUnreachable("Unreadable transfer answer") from e
+        if not isinstance(data, dict):
+            raise PaystackUnreachable("Unreadable transfer answer")
         if not data.get("status"):
             raise PaystackError(data.get("message", "Verify transfer failed"))
 
-        d = data["data"]
-        return VerifyTransferResponse(
-            status=d["status"],
-            reference=d["reference"],
-            amount=d["amount"],
-            currency=d["currency"],
-            transfer_code=d["transfer_code"],
-            recipient_code=d["recipient"]["recipient_code"],
-            completed_at=d.get("completed_at"),
-            reason=d.get("reason"),
-            fee=d.get("fee") or d.get("fees"),  # Paystack uses 'fee' or 'fees'
-        )
+        try:
+            d = data["data"]
+            return VerifyTransferResponse(
+                status=d["status"],
+                reference=d["reference"],
+                amount=d["amount"],
+                currency=d["currency"],
+                transfer_code=d["transfer_code"],
+                recipient_code=(d.get("recipient") or {}).get("recipient_code") or "",
+                completed_at=d.get("completed_at"),
+                reason=d.get("reason"),
+                fee=extract_transfer_fee(d),
+            )
+        except (KeyError, TypeError, AttributeError) as e:
+            raise PaystackUnreachable("Incomplete transfer answer") from e
 
     def list_transactions(
         self,

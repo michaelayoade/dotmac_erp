@@ -718,6 +718,22 @@ SETTINGS_SPECS: list[SettingSpec] = [
             "not observed — before it is escalated as needing a human."
         ),
     ),
+    # How long an intent that never received a transfer code must wait before a
+    # clear "no such transfer" answer from the provider is accepted as "it was
+    # not received" and the attempt is closed as failed.
+    SettingSpec(
+        domain=SettingDomain.payments,
+        key="paystack_transfer_not_found_after_minutes",
+        env_var="PAYSTACK_TRANSFER_NOT_FOUND_AFTER_MINUTES",
+        value_type=SettingValueType.integer,
+        default=60,
+        min_value=5,
+        label="Transfer Not-Received Wait (minutes)",
+        description=(
+            "Minutes an unconfirmed transfer attempt waits before a clear "
+            "not-found answer closes it as not received."
+        ),
+    ),
     # Banking Domain Settings (Mono Connect Integration)
     SettingSpec(
         domain=SettingDomain.banking,
