@@ -253,6 +253,23 @@ class PaymentWebService:
         can_reset_intent = (
             latest_intent is not None and latest_intent.status in resettable_statuses
         )
+        # A payout that was sent (or completed) can be checked with the provider.
+        can_check_transfer = latest_intent is not None and (
+            latest_intent.status
+            in (PaymentIntentStatus.INDETERMINATE, PaymentIntentStatus.PROCESSING)
+            or (
+                latest_intent.status == PaymentIntentStatus.COMPLETED
+                and expense_claim.status == ExpenseClaimStatus.PAID
+            )
+            or (
+                latest_intent.status == PaymentIntentStatus.REVERSED
+                and bool(
+                    (latest_intent.gateway_response or {}).get(
+                        "reversal_posting_pending"
+                    )
+                )
+            )
+        )
         latest_intent_status = latest_intent.status.value if latest_intent else None
         latest_intent_error = None
         if latest_intent and isinstance(latest_intent.gateway_response, dict):
@@ -281,6 +298,7 @@ class PaymentWebService:
                 else None,
                 "can_retry_transfer": can_retry_transfer,
                 "can_reset_intent": can_reset_intent,
+                "can_check_transfer": can_check_transfer,
                 "latest_intent_status": latest_intent_status,
                 "latest_intent_error": latest_intent_error,
                 "latest_intent_id": str(latest_intent.intent_id)

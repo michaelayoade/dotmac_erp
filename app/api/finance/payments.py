@@ -372,7 +372,9 @@ class ResetExpensePaymentIntentRequest(BaseModel):
     """Request to reset a failed/abandoned/expired expense payment intent."""
 
     reason: str | None = Field(default=None, max_length=500)
-    force: bool = False
+    force: bool = Field(
+        default=False, description="Accepted for compatibility; no effect."
+    )
 
 
 class ResetExpensePaymentIntentResponse(BaseModel):
@@ -777,16 +779,18 @@ def reset_expense_payment_intent(
     auth: dict = Depends(require_expense_payout_prepare_access),
 ):
     """
-    Reset a non-completed expense payment intent so reimbursement can be retried.
+    Check a claim's payout with the provider and apply its answer.
     """
     set_payment_tenant_context(db, organization_id)
     svc = PaymentService(db, organization_id)
     try:
-        intent = svc.reset_expense_payment_intent(
+        result = svc.reset_expense_payment_intent(
             expense_claim_id=expense_claim_id,
             reason=request_data.reason,
             force=request_data.force,
+            paystack_config=svc.resolve_transfer_polling_config(),
         )
+        intent = result.intent
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except HTTPException:
@@ -804,7 +808,7 @@ def reset_expense_payment_intent(
         expense_claim_id=expense_claim_id,
         intent_id=intent.intent_id,
         status=intent.status.value,
-        message="Payment intent reset. Re-run reimbursement to create a fresh transfer.",
+        message=result.message,
     )
 
 

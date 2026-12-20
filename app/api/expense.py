@@ -702,14 +702,17 @@ def mark_claim_paid(
         return build_cached_response(replay)
 
     try:
-        claim = svc.mark_paid(
-            org_id=organization_id,
-            claim_id=claim_id,
-            payment_reference=payload.payment_reference,
-            payment_date=payload.payment_date,
-            actor_id=auth_person_id(auth),
-        )
-        response = ExpenseClaimRead.model_validate(claim)
+        # A savepoint, so an error while building the response cannot leave the
+        # claim saved as paid.
+        with db.begin_nested():
+            claim = svc.mark_paid(
+                org_id=organization_id,
+                claim_id=claim_id,
+                payment_reference=payload.payment_reference,
+                payment_date=payload.payment_date,
+                actor_id=auth_person_id(auth),
+            )
+            response = ExpenseClaimRead.model_validate(claim)
         IdempotencyService.update_response(
             db=db,
             organization_id=organization_id,

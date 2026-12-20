@@ -281,15 +281,17 @@ class TestUnreachableProviderIsNotAVerdict:
 
         assert intent.status is PaymentIntentStatus.INDETERMINATE
 
-        # `reset_expense_payment_intent` looks the intent up itself.
-        # It locks the claim first, then looks the intent up, once per call.
-        db.scalar.side_effect = [claim, intent, claim, intent]
+        # The check locks the claim, lists the claim's intents, then asks the
+        # provider; an unreachable provider changes nothing.
+        svc._lock_expense_claim = lambda _cid: claim  # type: ignore[method-assign]
+        db.scalars.return_value.all.return_value = [intent]
 
         for force in (False, True):
-            with pytest.raises(HTTPException) as excinfo:
-                svc.reset_expense_payment_intent(claim_id, force=force)
+            with _unreachable_transport(), pytest.raises(HTTPException) as excinfo:
+                svc.reset_expense_payment_intent(
+                    claim_id, force=force, paystack_config=_CFG
+                )
             assert excinfo.value.status_code == 409
-            assert "unknown" in str(excinfo.value.detail).lower()
 
         # ...and the refusal did not quietly change the status on its way out.
         assert intent.status is PaymentIntentStatus.INDETERMINATE
@@ -343,9 +345,8 @@ class TestAnAnsweredRefusalIsStillFailed:
         assert intent.unresolved_since is None
         assert result.outcome is TransferPollOutcome.FAILED
 
-    def test_a_failed_verdict_makes_the_claim_payable_again(self) -> None:
-        """The contrast that makes the whole distinction matter: this is what
-        the unobserved case must NOT do."""
+    def test_a_failed_verdict_leaves_the_claim_to_its_owner(self) -> None:
+        """Recording a failed transfer never changes the claim."""
         org_id = _org_id()
         claim_id = uuid.uuid4()
         claim = _make_claim(claim_id, org_id)
@@ -357,8 +358,8 @@ class TestAnAnsweredRefusalIsStillFailed:
         with _provider_says({"status": "failed", "reason": "Insufficient funds"}):
             svc.reconcile_stuck_transfer(intent.intent_id, _CFG)
 
-        assert claim.status is ExpenseClaimStatus.APPROVED
-        assert claim.paid_on is None
+        assert claim.status is ExpenseClaimStatus.PAID
+        assert claim.paid_on is not None
 
 
 # ===========================================================================

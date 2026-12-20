@@ -1042,9 +1042,16 @@ def poll_stuck_expense_transfers() -> dict:
             continue
         svc = PaymentService(db, org_id)
         for intent_id in intent_ids:
-            if svc.expire_stale_pending_transfer(intent_id, now=now):
-                results["expired"] = results.get("expired", 0) + 1
-        db.commit()
+            try:
+                if svc.expire_stale_pending_transfer(intent_id, now=now):
+                    results["expired"] = results.get("expired", 0) + 1
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - one intent must not stop the batch
+                db.rollback()
+                logger.exception("Could not expire transfer intent %s", intent_id)
+                results["errors"].append(
+                    {"intent_id": str(intent_id), "error": str(exc)}
+                )
 
     # Fast fallback for transfers that are in flight but have no verdict.
     stuck_found = False
@@ -1067,7 +1074,16 @@ def poll_stuck_expense_transfers() -> dict:
 
         for intent_id in intent_ids:
             results["intents_checked"] += 1
-            outcome = svc.reconcile_stuck_transfer(intent_id, config)
+            try:
+                outcome = svc.reconcile_stuck_transfer(intent_id, config)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - one intent must not stop the batch
+                db.rollback()
+                logger.exception("Could not reconcile transfer intent %s", intent_id)
+                results["errors"].append(
+                    {"intent_id": str(intent_id), "error": str(exc), "poll_count": 0}
+                )
+                continue
 
             if outcome.outcome is TransferPollOutcome.ERRORED:
                 results["errors"].append(
@@ -1084,8 +1100,6 @@ def poll_stuck_expense_transfers() -> dict:
             # tenant actually had an intent that moved under the worker.
             counter = outcome.outcome.value
             results[counter] = results.get(counter, 0) + 1
-
-        db.commit()
 
     if not stuck_found:
         logger.info("No stuck transfers found")
@@ -1144,6 +1158,7 @@ def reconcile_unresolved_expense_transfers() -> dict:
     now = datetime.now(UTC)
 
     unresolved_by_org: dict[uuid.UUID, list[uuid.UUID]] = {}
+    unposted_by_org: dict[uuid.UUID, list[uuid.UUID]] = {}
     oldest_unresolved_seconds = 0.0
 
     # Settlement work includes inactive tenants: disabling an organization
@@ -1157,6 +1172,13 @@ def reconcile_unresolved_expense_transfers() -> dict:
             )
             if intent_ids:
                 unresolved_by_org[org_id] = intent_ids
+            reversal_ids = list(
+                PaymentService.find_unposted_reversal_intents(
+                    db, organization_id=org_id
+                )
+            )
+            if reversal_ids:
+                unposted_by_org[org_id] = reversal_ids
             oldest_unresolved_seconds = max(
                 oldest_unresolved_seconds,
                 PaymentService.oldest_unresolved_transfer_age(
@@ -1170,6 +1192,25 @@ def reconcile_unresolved_expense_transfers() -> dict:
     # with missing credentials therefore remains visible instead of vanishing
     # from the metric merely because it cannot be reconciled.
     set_transfer_unresolved_oldest_age(oldest_unresolved_seconds)
+
+    # Returned payouts whose reversal entries could not post yet.
+    for org_id, reversal_ids in unposted_by_org.items():
+        with session_for_org(org_id) as db:
+            svc = PaymentService(db, org_id)
+            for intent_id in reversal_ids:
+                try:
+                    svc.retry_unposted_reversal(intent_id)
+                    db.commit()
+                except Exception as exc:  # noqa: BLE001 - retried next run
+                    db.rollback()
+                    logger.exception("Could not post reversal for %s", intent_id)
+                    results["errors"].append(
+                        {
+                            "intent_id": str(intent_id),
+                            "error": str(exc),
+                            "poll_count": 0,
+                        }
+                    )
 
     if not unresolved_by_org:
         logger.info("No unresolved transfers found")
@@ -1194,7 +1235,24 @@ def reconcile_unresolved_expense_transfers() -> dict:
 
             for intent_id in intent_ids:
                 results["intents_checked"] += 1
-                outcome = svc.resolve_indeterminate_transfer(intent_id, config, now=now)
+                try:
+                    outcome = svc.resolve_indeterminate_transfer(
+                        intent_id, config, now=now
+                    )
+                    db.commit()
+                except Exception as exc:  # noqa: BLE001 - one intent must not stop the batch
+                    db.rollback()
+                    logger.exception(
+                        "Could not reconcile unresolved transfer %s", intent_id
+                    )
+                    results["errors"].append(
+                        {
+                            "intent_id": str(intent_id),
+                            "error": str(exc),
+                            "poll_count": 0,
+                        }
+                    )
+                    continue
 
                 if outcome.outcome is TransferPollOutcome.STILL_UNRESOLVED:
                     results["still_unresolved"] += 1
@@ -1209,8 +1267,6 @@ def reconcile_unresolved_expense_transfers() -> dict:
 
                 counter = outcome.outcome.value
                 results[counter] = results.get(counter, 0) + 1
-
-            db.commit()
 
     logger.info(
         "Unresolved transfer reconciliation complete: %d checked, %d resolved, "

@@ -1549,6 +1549,47 @@ class ExpenseClaimMixin(ExpenseServiceBase):
             )
         return None
 
+    def reopen_after_return(
+        self,
+        org_id: UUID,
+        claim: ExpenseClaim,
+        *,
+        actor_id: UUID | None = None,
+    ) -> ExpenseClaim:
+        """Put a paid claim back to APPROVED after its payout was returned.
+
+        The one way back from PAID. Clears the paid fields, stamps the status
+        change, writes an audit event, and marks the MARK_PAID action FAILED so
+        that paying the claim again records the new payment.
+        """
+        if claim.status != ExpenseClaimStatus.PAID:
+            return claim
+        old_status = claim.status.value
+        claim.status = ExpenseClaimStatus.APPROVED
+        claim.amount_paid = Decimal("0")
+        claim.paid_on = None
+        claim.paid_at = None
+        claim.payment_reference = None
+        self._stamp_status_change(claim, actor_id)
+        self.db.flush()
+        fire_audit_event(
+            db=self.db,
+            organization_id=org_id,
+            table_schema="expense",
+            table_name="expense_claim",
+            record_id=str(claim.claim_id),
+            action=AuditAction.UPDATE,
+            old_values={"status": old_status},
+            new_values={"status": ExpenseClaimStatus.APPROVED.value},
+        )
+        self._set_action_status(
+            org_id,
+            claim.claim_id,
+            ExpenseClaimActionType.MARK_PAID,
+            ExpenseClaimActionStatus.FAILED,
+        )
+        return claim
+
     def withdraw_approval(
         self,
         org_id: UUID,
@@ -1561,6 +1602,9 @@ class ExpenseClaimMixin(ExpenseServiceBase):
     ) -> ExpenseClaim:
         """Withdraw approval from an approved claim that has no financial activity."""
         claim = self.get_claim(org_id, claim_id)
+        # Lock the claim row alone and read it fresh before any check, so a
+        # payout that is starting or settling is seen rather than raced.
+        self.db.refresh(claim, with_for_update={"of": ExpenseClaim})
         if claim.status == ExpenseClaimStatus.APPROVAL_WITHDRAWN:
             return claim
 

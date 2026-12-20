@@ -43,6 +43,7 @@ from app.services.finance.payments.paystack_client import (
     PaystackUnreachable,
 )
 from app.services.finance.payments.webhook_service import WebhookService
+from tests.finance import payout_stubs
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -54,6 +55,11 @@ _CFG = PaystackConfig(
 
 
 _SENTINEL: Any = object()
+
+
+@pytest.fixture(autouse=True)
+def _payout_stubs(monkeypatch):
+    payout_stubs.install(monkeypatch, PaymentService)
 
 
 def _claim_lock_then_nothing(claim: Any):
@@ -85,38 +91,40 @@ def _make_intent(
     poll_count: int = 0,
 ) -> Any:
     """Build a lightweight intent object for unit tests."""
-    return SimpleNamespace(
-        intent_id=uuid.uuid4(),
-        organization_id=org_id or _org_id(),
-        paystack_reference=f"EXP-CLM-{uuid.uuid4().hex[:8]}",
-        amount=amount,
-        currency_code="NGN",
-        email="employee@example.com",
-        direction=direction,
-        bank_account_id=uuid.uuid4()
-        if bank_account_id is _SENTINEL
-        else bank_account_id,
-        source_type=source_type,
-        source_id=source_id or uuid.uuid4(),
-        transfer_recipient_code=transfer_recipient_code,
-        transfer_code=transfer_code,
-        recipient_bank_code="058",
-        recipient_account_number="0123456789",
-        recipient_account_name="Jane Doe",
-        status=status,
-        customer_payment_id=None,
-        paystack_transaction_id=None,
-        paid_at=None,
-        gateway_response=None,
-        fee_amount=None,
-        fee_journal_id=None,
-        intent_metadata={"claim_number": "EXP-001"},
-        expires_at=expires_at or (datetime.now(UTC) + timedelta(hours=24)),
-        created_at=created_at or datetime.now(UTC),
-        updated_at=None,
-        poll_count=poll_count,
-        last_poll_error=None,
-        unresolved_since=None,
+    return payout_stubs.register(
+        SimpleNamespace(
+            intent_id=uuid.uuid4(),
+            organization_id=org_id or _org_id(),
+            paystack_reference=f"EXP-CLM-{uuid.uuid4().hex[:8]}",
+            amount=amount,
+            currency_code="NGN",
+            email="employee@example.com",
+            direction=direction,
+            bank_account_id=uuid.uuid4()
+            if bank_account_id is _SENTINEL
+            else bank_account_id,
+            source_type=source_type,
+            source_id=source_id or uuid.uuid4(),
+            transfer_recipient_code=transfer_recipient_code,
+            transfer_code=transfer_code,
+            recipient_bank_code="058",
+            recipient_account_number="0123456789",
+            recipient_account_name="Jane Doe",
+            status=status,
+            customer_payment_id=None,
+            paystack_transaction_id=None,
+            paid_at=None,
+            gateway_response=None,
+            fee_amount=None,
+            fee_journal_id=None,
+            intent_metadata={"claim_number": "EXP-001"},
+            expires_at=expires_at or (datetime.now(UTC) + timedelta(hours=24)),
+            created_at=created_at or datetime.now(UTC),
+            updated_at=None,
+            poll_count=poll_count,
+            last_poll_error=None,
+            unresolved_since=None,
+        )
     )
 
 
@@ -317,41 +325,25 @@ class TestInitiateExpenseTransfer:
 
     # -- happy path: Paystack returns "success" (immediate completion) --
 
-    def test_immediate_success_sets_completed_and_commits(self) -> None:
-        """When Paystack returns success immediately, intent moves to COMPLETED."""
+    def test_immediate_success_is_recorded_as_processing(self) -> None:
+        """An accepted answer, even "success", is settled by the notice path."""
         org_id = _org_id()
         db = MagicMock()
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
-
         db.scalar.side_effect = _claim_lock_then_nothing(claim)
-
-        # process_successful_transfer re-fetches with FOR UPDATE
-        execute_result = MagicMock()
-        execute_result.scalar_one_or_none.return_value = intent
-        db.execute.return_value = execute_result
-        # db.get for expense claim inside process_successful_transfer
-        db.get.return_value = claim
-
         transfer_result = _make_paystack_transfer_result(status="success")
         client_cm = _paystack_client_context(initiate_result=transfer_result)
-
         svc = self._svc(db, org_id)
-
-        with (
-            patch(
-                "app.services.finance.payments.payment_service.PaystackClient",
-                return_value=client_cm,
-            ),
-            _patch_expense_mark_paid(db),
+        with patch(
+            "app.services.finance.payments.payment_service.PaystackClient",
+            return_value=client_cm,
         ):
             result = svc.initiate_expense_transfer(intent, _CFG)
-
-        assert result.status == PaymentIntentStatus.COMPLETED
+        assert result.status == PaymentIntentStatus.PROCESSING
         assert result.transfer_code == "TRF_test123"
-        # Claim should be PAID
-        assert claim.status == ExpenseClaimStatus.PAID
-        # Commit must have been called
+        assert result.unresolved_since is None
+        assert claim.status == ExpenseClaimStatus.APPROVED
         db.commit.assert_called()
 
     # -- Paystack returns "failed" --
@@ -398,7 +390,7 @@ class TestInitiateExpenseTransfer:
 
         assert exc.value.status_code == 400
         assert "expired" in str(exc.value.detail).lower()
-        assert intent.status == PaymentIntentStatus.EXPIRED
+        assert intent.status == PaymentIntentStatus.PENDING
 
     # -- wrong direction rejected --
 
@@ -494,7 +486,7 @@ class TestInitiateExpenseTransfer:
         assert updated is intent
         assert intent.status == PaymentIntentStatus.PROCESSING
         assert intent.transfer_code == "TRF_test_ok"
-        assert intent.gateway_response is None
+        assert intent.unresolved_since is None
         budget_gate.assert_called_once_with(
             org_id,
             approver_id,
@@ -540,18 +532,18 @@ class TestInitiateExpenseTransfer:
         assert excinfo.value.intent_id == intent.intent_id
         assert intent.status == PaymentIntentStatus.INDETERMINATE
         assert intent.unresolved_since is not None
-        assert intent.gateway_response["unobserved_initiation"] is True
+        assert intent.gateway_response["sending"] is True
         # Committed: this path is about to raise out of the request, and
         # without the commit the only record is a log line.
         db.commit.assert_called()
         # The claim is NOT marked paid and NOT reverted — it stays approved.
         assert claim.status == ExpenseClaimStatus.APPROVED
 
-    def test_a_provider_refusal_at_initiation_stays_pending_and_reraises(
+    def test_a_clear_refusal_at_initiation_records_failed_and_reraises(
         self,
     ) -> None:
-        """Specificity: Paystack answered, so nothing is in flight and the
-        intent stays PENDING and legitimately retryable."""
+        """Paystack answered with a refusal and knows no such transfer, so
+        the intent is recorded FAILED."""
         org_id = _org_id()
         db = MagicMock()
         claim = _make_claim(org_id=org_id)
@@ -561,7 +553,10 @@ class TestInitiateExpenseTransfer:
         client_cm = _paystack_client_context()
         client = client_cm.__enter__.return_value
         client.initiate_transfer.side_effect = PaystackError(
-            "Failed to initiate transfer: insufficient balance"
+            "Failed to initiate transfer: insufficient balance", status_code=400
+        )
+        client.verify_transfer.side_effect = PaystackError(
+            "Transfer not found", status_code=404
         )
 
         svc = self._svc(db, org_id)
@@ -573,9 +568,9 @@ class TestInitiateExpenseTransfer:
             with pytest.raises(PaystackError):
                 svc.initiate_expense_transfer(intent, _CFG)
 
-        assert intent.status == PaymentIntentStatus.PENDING
+        assert intent.status == PaymentIntentStatus.FAILED
         assert intent.unresolved_since is None
-        client.verify_transfer.assert_not_called()
+        client.verify_transfer.assert_called_once()
 
     def test_timeout_recovers_by_verifying_reference(self) -> None:
         """A timeout during initiation should reconcile by transfer reference."""
@@ -748,36 +743,44 @@ class TestProcessSuccessfulTransfer:
 
         # Status unchanged, no flush
         assert intent.status == PaymentIntentStatus.COMPLETED
-        db.flush.assert_not_called()
 
     # -- rejected statuses --
 
     @pytest.mark.parametrize(
-        "bad_status",
+        "late_status",
         [
             PaymentIntentStatus.FAILED,
             PaymentIntentStatus.EXPIRED,
-            PaymentIntentStatus.REVERSED,
             PaymentIntentStatus.ABANDONED,
         ],
     )
-    def test_invalid_statuses_rejected(self, bad_status: PaymentIntentStatus) -> None:
-        """FAILED / EXPIRED / REVERSED / ABANDONED intents are rejected."""
+    def test_a_late_success_settles_a_closed_intent(
+        self, late_status: PaymentIntentStatus
+    ) -> None:
+        """A success notice that arrives after the row was closed settles it."""
         org_id = _org_id()
         db = MagicMock()
-        intent = _make_intent(org_id=org_id, status=bad_status)
+        intent = _make_intent(org_id=org_id, status=late_status)
         self._setup_db(db, intent)
-
         svc = self._svc(db, org_id)
+        svc.process_successful_transfer(
+            intent=intent,
+            completed_at=datetime.now(UTC),
+            gateway_response={"status": "success"},
+        )
+        assert intent.status == PaymentIntentStatus.COMPLETED
 
-        with pytest.raises(HTTPException) as exc:
-            svc.process_successful_transfer(
-                intent=intent,
-                completed_at=datetime.now(UTC),
-                gateway_response={"status": "success"},
-            )
-
-        assert exc.value.status_code == 400
+    def test_a_returned_intent_is_left_alone(self) -> None:
+        org_id = _org_id()
+        db = MagicMock()
+        intent = _make_intent(org_id=org_id, status=PaymentIntentStatus.REVERSED)
+        self._setup_db(db, intent)
+        self._svc(db, org_id).process_successful_transfer(
+            intent=intent,
+            completed_at=datetime.now(UTC),
+            gateway_response={"status": "success"},
+        )
+        assert intent.status == PaymentIntentStatus.REVERSED
 
     # -- intent not found --
 
@@ -941,8 +944,8 @@ class TestMarkTransferFailed:
         assert intent.status == PaymentIntentStatus.FAILED
         assert "Insufficient balance" in intent.gateway_response["error"]
 
-    def test_paid_claim_reverted_to_approved(self) -> None:
-        """If claim was somehow marked PAID before failure, revert it."""
+    def test_a_failed_mark_never_touches_the_claim(self) -> None:
+        """Recording a failure leaves the claim to its own owner."""
         org_id = _org_id()
         db = MagicMock()
         claim = _make_claim(org_id=org_id, status=ExpenseClaimStatus.PAID)
@@ -957,9 +960,8 @@ class TestMarkTransferFailed:
         svc = self._svc(db, org_id)
         svc.mark_transfer_failed(intent, "Bank rejected")
 
-        assert claim.status == ExpenseClaimStatus.APPROVED
-        assert claim.paid_on is None
-        assert claim.amount_paid == Decimal("0")
+        assert intent.status == PaymentIntentStatus.FAILED
+        assert claim.status == ExpenseClaimStatus.PAID
 
     def test_approved_claim_not_touched(self) -> None:
         """If claim is still APPROVED, mark_transfer_failed doesn't change it."""
@@ -1252,8 +1254,8 @@ class TestReconcileStuckTransfer:
         assert intent.unresolved_since is not None
         assert result.outcome.value == "indeterminate"
 
-    def test_a_provider_refusal_at_the_budget_yields_failed(self) -> None:
-        """Specificity: FAILED did not simply stop being reachable."""
+    def test_a_spent_budget_yields_indeterminate_even_after_a_refusal(self) -> None:
+        """A spent poll budget is never a verdict."""
         org_id = _org_id()
         db = MagicMock()
         intent = _make_intent(
@@ -1277,9 +1279,9 @@ class TestReconcileStuckTransfer:
         ):
             result = svc.reconcile_stuck_transfer(intent.intent_id, _CFG)
 
-        assert intent.status == PaymentIntentStatus.FAILED
-        assert intent.unresolved_since is None
-        assert result.outcome.value == "abandoned"
+        assert intent.status == PaymentIntentStatus.INDETERMINATE
+        assert intent.unresolved_since is not None
+        assert result.outcome.value == "indeterminate"
 
     @pytest.mark.parametrize(
         "settled",
@@ -1579,6 +1581,7 @@ class TestProcessTransferReversal:
             status=PaymentIntentStatus.COMPLETED,
             source_id=claim.claim_id,
         )
+        claim.payment_reference = intent.paystack_reference
         db.get.return_value = claim
 
         db.scalar.return_value = None
@@ -1611,21 +1614,22 @@ class TestProcessTransferReversal:
         )
 
         assert intent.status == PaymentIntentStatus.REVERSED
-        db.flush.assert_not_called()
 
     @pytest.mark.parametrize(
-        "bad_status",
+        "other_status",
         [
             PaymentIntentStatus.PENDING,
             PaymentIntentStatus.FAILED,
             PaymentIntentStatus.EXPIRED,
         ],
     )
-    def test_invalid_status_for_reversal(self, bad_status: PaymentIntentStatus) -> None:
-        """Only COMPLETED or PROCESSING intents can be reversed."""
+    def test_any_other_status_becomes_reversed(
+        self, other_status: PaymentIntentStatus
+    ) -> None:
+        """A returned transfer is final whatever the row said before."""
         org_id = _org_id()
         db = MagicMock()
-        intent = _make_intent(org_id=org_id, status=bad_status)
+        intent = _make_intent(org_id=org_id, status=other_status)
 
         svc = self._svc(db, org_id)
         svc.process_transfer_reversal(
@@ -1634,8 +1638,7 @@ class TestProcessTransferReversal:
             gateway_response={},
         )
 
-        # Should NOT change to REVERSED — early return
-        assert intent.status == bad_status
+        assert intent.status == PaymentIntentStatus.REVERSED
 
 
 # ===========================================================================

@@ -1286,12 +1286,10 @@ class _ExpenseSyncMixin(_SubSyncBase):
                 # that fact as an accepted command so Sub never auto-retries a
                 # transfer whose outcome is unknown.
                 self.db.refresh(intent)
-            except PaystackError as exc:
-                # A normal PaystackError is an affirmative provider refusal,
-                # unlike TransferOutcomeUnknown. Persist FAILED so a manager
-                # may make an explicit new attempt instead of leaving a stale
-                # PENDING intent that blocks reimbursement forever.
-                payment_service.mark_transfer_failed(intent, str(exc))
+            except PaystackError:
+                # A clear provider refusal. The payment owner has already
+                # recorded FAILED under its own lock; read it back.
+                self.db.refresh(intent)
             except HTTPException:
                 # A concurrent request with the same or another command id may
                 # have started this very intent first. The intent's own

@@ -252,9 +252,11 @@ class PaystackExpenseAutoMatchService:
                             actor_user_id,
                             bank_account_id=bank_account_id,
                             payment_reference=candidate_claim.payment_reference,
-                            idempotency_key=(
-                                f"{organization_id}:EXP:REIMB:"
-                                f"{candidate_claim.claim_id}:post:v1"
+                            idempotency_key=ExpensePostingAdapter.reimbursement_key(
+                                db,
+                                organization_id,
+                                candidate_claim.claim_id,
+                                candidate_claim.payment_reference,
                             ),
                             correlation_id=(
                                 f"expense-reimbursement:{candidate_claim.claim_id}"

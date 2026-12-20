@@ -260,8 +260,23 @@ def _run(harness: _Harness, monkeypatch) -> dict:
     ``session_for_org`` where they live — because the job no longer binds either
     name itself.
     """
+    from app.services.finance.payments.payment_service import PaymentService
+
     monkeypatch.setattr(session_context, "session_for_org", harness.session_for_org)
     monkeypatch.setattr(tenant_catalog, "organization_ids", lambda **_: [ORG_A])
+    # The row-locking helpers read the database; answer them from the harness.
+    monkeypatch.setattr(PaymentService, "_lock_claim_row", lambda self, *_a: None)
+    monkeypatch.setattr(
+        PaymentService, "_lock_transfer_intent", lambda self, _id: harness.intent
+    )
+    monkeypatch.setattr(
+        PaymentService, "_load_claim_for_intent", lambda self, _intent: harness.claim
+    )
+    monkeypatch.setattr(
+        PaymentService,
+        "find_unposted_reversal_intents",
+        staticmethod(lambda db, *, organization_id: []),
+    )
     return expense_tasks.poll_stuck_expense_transfers()
 
 
@@ -374,12 +389,10 @@ class TestAmbiguousAttemptConverges:
         # And the claim is untouched — it is not payable again.
         assert harness.claim.status == ExpenseClaimStatus.APPROVED
 
-    def test_a_provider_refusal_at_the_budget_still_settles_failed(
+    def test_a_refusal_at_the_budget_is_still_unresolved(
         self, monkeypatch, paystack_configured
     ) -> None:
-        """Specificity for the test above: the give-up path did not simply stop
-        producing FAILED. When Paystack ANSWERED and refused, FAILED is the
-        honest record and the claim becomes payable again."""
+        """A spent budget never becomes a verdict, whatever the last answer was."""
         claim_id = uuid.uuid4()
         intent = _make_intent(
             status=PaymentIntentStatus.PROCESSING,
@@ -397,11 +410,11 @@ class TestAmbiguousAttemptConverges:
         with _paystack(verify_error=PaystackError("Transfer not found")):
             results = _run(harness, monkeypatch)
 
-        assert intent.status == PaymentIntentStatus.FAILED
-        assert intent.unresolved_since is None
-        assert intent.gateway_response["poll_abandoned"] is True
-        assert results["abandoned"] == 1
-        assert results.get("indeterminate", 0) == 0
+        assert intent.status == PaymentIntentStatus.INDETERMINATE
+        assert intent.unresolved_since is not None
+        assert intent.gateway_response["poll_abandoned_unobserved"] is True
+        assert results["indeterminate"] == 1
+        assert results["abandoned"] == 0
 
     def test_a_retryable_failure_is_reported_and_left_alone(
         self, monkeypatch, paystack_configured

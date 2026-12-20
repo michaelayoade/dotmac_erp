@@ -7,6 +7,7 @@ posting them to the general ledger for AP processing.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
 from datetime import date
@@ -1146,6 +1147,45 @@ class ExpensePostingAdapter:
         return supplier
 
     @staticmethod
+    def reimbursement_key(
+        db: Session,
+        organization_id: UUID,
+        claim_id: UUID,
+        payment_reference: str | None,
+    ) -> str:
+        """Posting key for a claim's reimbursement journal.
+
+        While the claim has no returned payout the original per-claim key is
+        used. Once a payout of the claim has been returned, the next payout
+        needs its own key, or its posting would replay the first one.
+        """
+        from app.models.finance.payments.payment_intent import (
+            PaymentDirection,
+            PaymentIntent,
+            PaymentIntentStatus,
+        )
+
+        base = f"{organization_id}:EXP:REIMB:{claim_id}"
+        returned = db.scalar(
+            select(PaymentIntent.intent_id)
+            .where(
+                PaymentIntent.organization_id == organization_id,
+                PaymentIntent.direction == PaymentDirection.OUTBOUND,
+                PaymentIntent.source_type == "EXPENSE_CLAIM",
+                PaymentIntent.source_id == claim_id,
+                PaymentIntent.status == PaymentIntentStatus.REVERSED,
+            )
+            .limit(1)
+        )
+        if returned is None or not payment_reference:
+            return f"{base}:post:v1"
+        key = f"{base}:{payment_reference}:post:v1"
+        if len(key) > 190:
+            digest = hashlib.sha256(payment_reference.encode()).hexdigest()[:32]
+            key = f"{base}:{digest}:post:v1"
+        return key
+
+    @staticmethod
     def post_expense_reimbursement(
         db: Session,
         organization_id: UUID,
@@ -1577,7 +1617,7 @@ class ExpensePostingAdapter:
             correlation_id=correlation_id,
         )
 
-        idempotency_key = f"{org_id}:EXP:REIMB:{c_id}:reversal:v1"
+        idempotency_key = f"{org_id}:EXP:REIMB:{c_id}:{orig_journal_id}:reversal:v1"
 
         journal, posting_result = BasePostingAdapter.create_approve_and_post_journal(
             db,
@@ -1669,7 +1709,10 @@ class ExpensePostingAdapter:
 
         # Get fee expense account from settings
         fee_account_id = resolve_value(
-            db, SettingDomain.payments, "paystack_transfer_fee_account_id"
+            db,
+            SettingDomain.payments,
+            "paystack_transfer_fee_account_id",
+            organization_id=org_id,
         )
         if not fee_account_id:
             return ExpensePostingResult(
