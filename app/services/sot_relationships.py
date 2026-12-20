@@ -346,6 +346,9 @@ DOMAIN_SOT_RELATIONSHIPS: tuple[DomainSOT, ...] = (
                     "unobserved outcome (INDETERMINATE + unresolved_since)",
                     "resolution of unresolved payouts - the only writer that "
                     "may move an intent out of INDETERMINATE",
+                    "the mark before a send, the gate before a new reference "
+                    "and the check of a claim's payout",
+                    "returned transfers (REVERSED) and their reversal postings",
                 ),
                 notes=(
                     "Sole writer of payments.payment_intent.status. The webhook "
@@ -358,6 +361,9 @@ DOMAIN_SOT_RELATIONSHIPS: tuple[DomainSOT, ...] = (
                     "by tests/architecture/"
                     "test_payment_intent_status_single_owner.py and "
                     "tests/architecture/test_unobserved_is_not_a_verdict.py. "
+                    "A send is recorded INDETERMINATE and committed before the "
+                    "provider is called; only the notice, poll and reconcile "
+                    "paths settle to COMPLETED. "
                     "Implemented and tested; production enablement unconfirmed."
                 ),
             ),

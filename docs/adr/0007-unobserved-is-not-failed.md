@@ -283,3 +283,40 @@ legitimate FAILED write in `poll_transfer_status` must not be flagged.
 - **Unify the polling path's Paystack config with the API layer's.** Still a
   signature-verification decision, still not this change. ADR-0005 left it
   alone for the same reason.
+
+## Amendment 2026-12-20: the payout is recorded before it is sent
+
+This amendment replaces the parts of sections 6 and 8 that describe recovery
+after a failed send and the check button.
+
+- **Mark first.** `initiate_expense_transfer` sets INDETERMINATE with
+  `unresolved_since` and commits before the provider is called. No lock is held
+  during the call. The answer is applied to a freshly locked row; if a notice or
+  the reconciler settled the row meanwhile, only the transfer code is kept.
+- **Answers.** Success, pending, otp, processing and receipt leave the intent
+  PROCESSING. Settlement to COMPLETED happens only in
+  `process_successful_transfer`, on notice, poll or reconcile. An error is
+  followed by one look-up of the reference. Found: the found status is used. A
+  clear refusal plus a clear not-found is FAILED. Anything else is unknown and
+  stays INDETERMINATE. `is_transfer_not_found` is the one place that recognises
+  a not-found answer.
+- **Closing an attempt the provider never received.** A clear not-found, no
+  transfer code and an unresolved age past
+  `paystack_transfer_not_found_after_minutes` (default 60, minimum 5) closes it
+  as FAILED with `not_received`.
+- **A spent poll budget is INDETERMINATE**, never FAILED.
+- **New references.** Before a new reference is made for a claim, every earlier
+  FAILED, EXPIRED or ABANDONED outbound attempt is looked up. Only a clear
+  not-found or a failed status lets a new reference through. A success is
+  applied; one in flight is returned; anything else refuses with 409.
+- **Returned transfers** are final as REVERSED. The claim goes back to APPROVED
+  only when it was paid by that reference, the reimbursement and fee reversals
+  are posted as new journals, and the next payout uses its own posting keys.
+  A reversal that cannot post yet keeps the claim's journal id and blocks a new
+  payout until the hourly task has posted it.
+- **The check button** replaces reset. It asks the provider and applies the
+  answer; it changes nothing and refuses with 409 when the answer settles
+  nothing. `force` is accepted and has no effect.
+- A failed notice never touches the claim. A success on a claim already paid by
+  another reference leaves the claim alone, posts nothing and marks the intent
+  `needs_finance`.

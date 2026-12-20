@@ -124,6 +124,10 @@ class TransferPollOutcome(str, enum.Enum):
     REVERSED = "reversed"
 
 
+class _PostingRefused(Exception):
+    """A ledger posting was refused; the savepoint around it is undone."""
+
+
 class TransferOutcomeUnknown(Exception):
     """Initiation neither confirmed started nor confirmed refused.
 
@@ -2123,19 +2127,16 @@ class PaymentService:
                     ),
                     correlation_id=str(intent.intent_id),
                 )
-            if posting_result.success:
-                logger.info(
-                    f"Auto-posted expense reimbursement {claim.claim_number} to GL",
-                    extra={
-                        "claim_id": str(claim.claim_id),
-                        "journal_entry_id": str(posting_result.journal_entry_id),
-                    },
-                )
-            else:
-                logger.warning(
-                    f"Failed to auto-post expense reimbursement: {posting_result.message}",
-                    extra={"claim_id": str(claim.claim_id)},
-                )
+                if not posting_result.success:
+                    # Leave nothing half-made behind: undo the savepoint.
+                    raise _PostingRefused(posting_result.message)
+            logger.info(
+                f"Auto-posted expense reimbursement {claim.claim_number} to GL",
+                extra={
+                    "claim_id": str(claim.claim_id),
+                    "journal_entry_id": str(posting_result.journal_entry_id),
+                },
+            )
         except Exception as post_error:  # noqa: BLE001 - payment is still recorded
             logger.warning(
                 f"Failed to auto-post reimbursement for claim {claim.claim_id}: {post_error}",
@@ -2242,27 +2243,21 @@ class PaymentService:
                 correlation_id=str(intent.intent_id),
             )
 
-            if fee_result.success:
-                intent.fee_journal_id = fee_result.journal_entry_id
-                logger.info(
-                    "Posted transfer fee to GL",
-                    extra={
-                        "intent_id": str(intent.intent_id),
-                        "fee": str(fee_amount),
-                        "journal_id": str(fee_result.journal_entry_id),
-                    },
-                )
-            else:
-                logger.warning(
-                    f"Failed to post transfer fee: {fee_result.message}",
-                    extra={"intent_id": str(intent.intent_id), "fee": str(fee_amount)},
-                )
-
-        except Exception as e:
-            logger.warning(
-                f"Error posting transfer fee: {e}",
-                extra={"intent_id": str(intent.intent_id), "error": str(e)},
+            if not fee_result.success:
+                raise _PostingRefused(fee_result.message)
+            intent.fee_journal_id = fee_result.journal_entry_id
+            logger.info(
+                "Posted transfer fee to GL",
+                extra={
+                    "intent_id": str(intent.intent_id),
+                    "fee": str(fee_amount),
+                    "journal_id": str(fee_result.journal_entry_id),
+                },
             )
+        except _PostingRefused:
+            raise
+        except Exception as e:
+            raise _PostingRefused(str(e)) from e
 
     def _update_batch_item_status(
         self,
@@ -2485,6 +2480,14 @@ class PaymentService:
             logger.info(
                 f"Transfer {intent.transfer_code} still pending: {result.status}",
             )
+            if intent.status == PaymentIntentStatus.INDETERMINATE:
+                # The provider has the transfer and it is moving: the outcome
+                # is no longer unknown.
+                intent.status = PaymentIntentStatus.PROCESSING
+                intent.unresolved_since = None
+                if result.transfer_code and not intent.transfer_code:
+                    intent.transfer_code = result.transfer_code
+                self.db.flush()
         else:
             # An unrecognised status is not "still pending". Treating it as one
             # is how a transfer Paystack has already settled sits in PROCESSING
@@ -2989,6 +2992,8 @@ class PaymentService:
             outcome = TransferPollOutcome.FAILED
         elif intent.status == PaymentIntentStatus.REVERSED:
             outcome = TransferPollOutcome.REVERSED
+        elif intent.status == PaymentIntentStatus.PROCESSING:
+            outcome = TransferPollOutcome.STILL_PENDING
         else:
             # Still INDETERMINATE: Paystack was reached but said nothing this
             # system can turn into a verdict.
@@ -3223,15 +3228,12 @@ class PaymentService:
                             reason=f"Transfer reversed: {intent.paystack_reference}",
                             correlation_id=str(intent.intent_id),
                         )
-                    if result.success and result.journal_entry_id:
-                        ok = True
-                        record["reimbursement_reversal_journal_id"] = str(
-                            result.journal_entry_id
-                        )
-                    else:
-                        logger.warning(
-                            "Failed to post reimbursement reversal: %s", result.message
-                        )
+                        if not (result.success and result.journal_entry_id):
+                            raise _PostingRefused(result.message)
+                    ok = True
+                    record["reimbursement_reversal_journal_id"] = str(
+                        result.journal_entry_id
+                    )
                 except Exception as exc:  # noqa: BLE001 - recorded, retried later
                     logger.warning("Error posting reversal: %s", exc)
             if ok:
@@ -3244,8 +3246,10 @@ class PaymentService:
             and intent.fee_amount
             and user_id
             and intent.bank_account_id
+            and not (intent.gateway_response or {}).get("fee_reversal_journal_id")
         ):
             record["fee_journal_id"] = str(intent.fee_journal_id)
+            fee_ok = False
             try:
                 with self.db.begin_nested():
                     fee_result = ExpensePostingAdapter.post_transfer_fee_reversal(
@@ -3259,14 +3263,14 @@ class PaymentService:
                         reference=intent.paystack_reference,
                         correlation_id=str(intent.intent_id),
                     )
-                if fee_result.success and fee_result.journal_entry_id:
-                    record["fee_reversal_journal_id"] = str(fee_result.journal_entry_id)
-                else:
-                    logger.warning(
-                        "Failed to post fee reversal: %s", fee_result.message
-                    )
+                    if not (fee_result.success and fee_result.journal_entry_id):
+                        raise _PostingRefused(fee_result.message)
+                fee_ok = True
+                record["fee_reversal_journal_id"] = str(fee_result.journal_entry_id)
             except Exception as exc:  # noqa: BLE001 - recorded
                 logger.warning("Error posting fee reversal: %s", exc)
+            if not fee_ok:
+                done = False
 
         intent.gateway_response = {
             **(intent.gateway_response or {}),
@@ -3312,10 +3316,6 @@ class PaymentService:
         claim = self._load_claim_for_intent(intent)
         if claim is None:
             return True
-        stamp = (intent.gateway_response or {}).get("reversed_at")
-        when = reversed_at or (
-            datetime.fromisoformat(stamp)
-            if isinstance(stamp, str)
-            else datetime.now(UTC)
-        )
+        # A retry is a new posting event: it is dated when it is made.
+        when = reversed_at or datetime.now(UTC)
         return self._reverse_posted_entries(intent, claim, when)
