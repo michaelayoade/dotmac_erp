@@ -218,6 +218,24 @@ class ExpenseServiceBase:
     def _action_key(claim_id: UUID, action: ExpenseClaimActionType) -> str:
         return f"EXPENSE:{claim_id}:{action.value}:v1"
 
+    def _reopen_completed_action(
+        self,
+        org_id: UUID,
+        claim_id: UUID,
+        action: ExpenseClaimActionType,
+    ) -> None:
+        """Mark a COMPLETED action record FAILED so it can run again."""
+        record = self.db.scalar(
+            select(ExpenseClaimAction).where(
+                ExpenseClaimAction.organization_id == org_id,
+                ExpenseClaimAction.claim_id == claim_id,
+                ExpenseClaimAction.action_type == action,
+            )
+        )
+        if record is not None and record.status == ExpenseClaimActionStatus.COMPLETED:
+            record.status = ExpenseClaimActionStatus.FAILED
+            self.db.flush()
+
     def _begin_action(
         self,
         org_id: UUID,

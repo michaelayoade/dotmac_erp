@@ -35,6 +35,7 @@ from sqlalchemy.orm import Session
 
 from app.models.finance.audit.audit_log import AuditAction
 from app.metrics import observe_audit_dispatch
+from app.services.common.db_clash import is_db_clash
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,10 @@ def fire_audit_event(
                 reason=reason,
             )
         observe_audit_dispatch("success")
-    except Exception:
+    except Exception as audit_error:
+        if is_db_clash(audit_error):
+            # The database stopped this transaction; the caller undoes it all.
+            raise
         observe_audit_dispatch("failure")
         if getattr(db, "is_active", True) is False:
             db.rollback()

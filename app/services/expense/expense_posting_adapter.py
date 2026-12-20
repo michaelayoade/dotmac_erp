@@ -1491,6 +1491,16 @@ class ExpensePostingAdapter:
         """A journal that is already reversed counts as reversed, once."""
         from app.models.finance.gl.journal_entry import JournalStatus
 
+        if (
+            original_journal.status == JournalStatus.POSTED
+            and original_journal.reversal_journal_id is not None
+        ):
+            # A reversal was prepared by hand and is not posted. Posting
+            # another would reverse the journal twice once it is posted.
+            return ExpensePostingResult(
+                success=False,
+                message="A reversal of this journal is already prepared",
+            )
         if original_journal.status != JournalStatus.REVERSED:
             return None
         return ExpensePostingResult(

@@ -210,6 +210,14 @@ class PaymentWebService:
             .limit(1)
         )
 
+        all_intents = db.scalars(
+            select(PaymentIntent).where(
+                PaymentIntent.organization_id == organization_id,
+                PaymentIntent.source_type == "EXPENSE_CLAIM",
+                PaymentIntent.source_id == expense_claim.claim_id,
+            )
+        ).all()
+
         # Every member here asserts the money did NOT move, which is what makes
         # a retry safe. INDETERMINATE asserts nothing and is deliberately
         # absent - `reset_expense_payment_intent` refuses it outright, force or
@@ -300,9 +308,9 @@ class PaymentWebService:
                 "can_retry_transfer": can_retry_transfer,
                 "can_reset_intent": can_reset_intent,
                 "can_check_transfer": can_check_transfer,
-                "needs_finance": bool(
-                    latest_intent is not None
-                    and PaymentService.intent_needs_finance(latest_intent)
+                "needs_finance": any(
+                    PaymentService.intent_problem_open(row, expense_claim)
+                    for row in all_intents
                 ),
                 "latest_intent_status": latest_intent_status,
                 "latest_intent_error": latest_intent_error,

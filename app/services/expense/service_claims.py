@@ -25,6 +25,7 @@ from app.models.expense import (
 from app.models.finance.audit.audit_log import AuditAction
 from app.services.audit_dispatcher import fire_audit_event
 from app.services.common import PaginatedResult, PaginationParams, ValidationError
+from app.services.common.db_clash import is_db_clash
 from app.services.expense.service_common import (
     ApproverAuthorityError,
     ExpenseCategoryNotFoundError,
@@ -1824,6 +1825,11 @@ class ExpenseClaimMixin(ExpenseServiceBase):
                 f"net_payable_amount is {payable}"
             )
 
+        # The claim is locked and APPROVED here, so a paid step left COMPLETED
+        # by an earlier payment that was returned is open again.
+        self._reopen_completed_action(
+            org_id, claim_id, ExpenseClaimActionType.MARK_PAID
+        )
         if not self._begin_action(org_id, claim_id, ExpenseClaimActionType.MARK_PAID):
             return claim
         try:
@@ -1839,7 +1845,7 @@ class ExpenseClaimMixin(ExpenseServiceBase):
                         Employee.organization_id == org_id,
                         Employee.employee_id == claim.approver_id,
                     )
-                    .with_for_update()
+                    .with_for_update(key_share=True)
                 )
             payment_event_at = paid_at or datetime.now(UTC)
             if not skip_budget_check:
@@ -1882,7 +1888,11 @@ class ExpenseClaimMixin(ExpenseServiceBase):
                 ExpenseClaimActionStatus.COMPLETED,
             )
             return claim
-        except Exception:
+        except Exception as exc:
+            if is_db_clash(exc):
+                # The whole unit of work is undone and tried again; nothing
+                # is written on a transaction the database has stopped.
+                raise
             self._set_action_status(
                 org_id,
                 claim_id,

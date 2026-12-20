@@ -40,6 +40,7 @@ from app.models.finance.payments.transfer_batch import (
 )
 from app.metrics import observe_transfer_unresolved
 from app.services.common import coerce_uuid
+from app.services.common.db_clash import is_db_clash
 from app.services.finance.payments.paystack_client import (
     PaystackClient,
     PaystackConfig,
@@ -62,6 +63,11 @@ plausibly lost its webhook.
 """
 
 TRANSFER_POLL_MAX_ATTEMPTS = 10
+
+# An outgoing transfer's reported amount may differ from what was sent by up to
+# this many kobo (the provider may include small adjustments). One value for the
+# notice handler and for every other place that compares the provider's amount.
+OUTBOUND_AMOUNT_TOLERANCE_KOBO = 5
 """Circuit breaker. After this many failed poll attempts the fast poller stops
 asking. At the scheduled cadence of one pass every two minutes that is roughly
 twenty minutes of retrying.
@@ -998,6 +1004,8 @@ class PaymentService:
         try:
             self.poll_transfer_status(intent, paystack_config)
         except Exception as exc:  # noqa: BLE001 - classified below
+            if is_db_clash(exc):
+                raise
             if self._never_received(intent, exc, now):
                 self._record_failed(
                     intent,
@@ -1328,10 +1336,6 @@ class PaymentService:
             raise HTTPException(
                 status_code=400, detail="No amount payable for this claim"
             )
-
-        # A completed paid-step record from an earlier payout would make the next
-        # settlement a no-op; the claim is approved again, so it is re-opened.
-        self._reopen_completed_paid_step(claim)
 
         # Extract bank details from the immutable claim snapshot when the Sub
         # destination contract is present. Only the payment owner decrypts the
@@ -2063,7 +2067,9 @@ class PaymentService:
                             skip_budget_check=True,
                             paid_at=completed_at,
                         )
-                except Exception:
+                except Exception as paid_error:
+                    if is_db_clash(paid_error):
+                        raise
                     needs_finance = True
                     logger.exception(
                         "Failed to mark claim %s as PAID after successful "
@@ -2159,8 +2165,8 @@ class PaymentService:
         if fee_amount and fee_amount > Decimal("0"):
             self._post_fee_for(intent, claim, completed_at)
 
-        if self.intent_needs_finance(intent):
-            self._notify_needs_finance(intent)
+        if (intent.gateway_response or {}).get("needs_finance"):
+            self._notify_needs_finance(intent, "needs_finance_notified")
 
         logger.info(
             f"Processed successful transfer for intent {intent.intent_id}",
@@ -2180,15 +2186,17 @@ class PaymentService:
             response.get("needs_finance") or response.get("reversal_needs_finance")
         )
 
-    def _notify_needs_finance(self, intent: PaymentIntent) -> None:
-        """Tell the people who hold the reimbursement permission, once per payout.
+    def _notify_needs_finance(self, intent: PaymentIntent, mark: str) -> None:
+        """Tell the people who hold the reimbursement permission.
 
-        Runs in a savepoint: a notification problem never undoes the payout
-        record. The intent remembers that it was announced.
+        Once per payout and per kind of problem: ``mark`` is the key kept on the
+        payout, and it is set only when at least one person was told. Runs in a
+        savepoint: a notification problem never undoes the payout record.
         """
         response = intent.gateway_response or {}
-        if response.get("needs_finance_notified") or not intent.source_id:
+        if response.get(mark) or not intent.source_id:
             return
+        told = 0
         try:
             with self.db.begin_nested():
                 from app.models.notification import (
@@ -2218,32 +2226,44 @@ class PaymentService:
                         channel=NotificationChannel.BOTH,
                         action_url=f"/finance/payments/reimburse/{intent.source_id}",
                     )
-        except Exception:  # noqa: BLE001 - a notice problem never undoes the payout
+                    told = len(recipients)
+        except Exception as notify_error:  # noqa: BLE001 - never undoes the payout
+            if is_db_clash(notify_error):
+                raise
             logger.exception(
                 "Could not notify Finance about payout %s", intent.intent_id
             )
             return
-        intent.gateway_response = {**response, "needs_finance_notified": True}
+        if told == 0:
+            logger.error(
+                "Payout %s needs Finance and nobody holds the reimbursement "
+                "permission to be told",
+                intent.intent_id,
+            )
+            return
+        intent.gateway_response = {**response, mark: True}
         self.db.flush()
 
-    def _reopen_completed_paid_step(self, claim: Any) -> None:
-        """Mark a COMPLETED paid-step record FAILED while the claim is APPROVED."""
-        from app.models.expense.expense_claim_action import (
-            ExpenseClaimAction,
-            ExpenseClaimActionStatus,
-            ExpenseClaimActionType,
-        )
+    @staticmethod
+    def intent_problem_open(intent: PaymentIntent, claim: Any) -> bool:
+        """A flagged payout whose problem has not been dealt with yet.
 
-        record = self.db.scalar(
-            select(ExpenseClaimAction).where(
-                ExpenseClaimAction.organization_id == self.organization_id,
-                ExpenseClaimAction.claim_id == claim.claim_id,
-                ExpenseClaimAction.action_type == ExpenseClaimActionType.MARK_PAID,
+        Derived, not stored: the amount problem is open while the claim is not
+        paid by this payout; the reversal problem is open while its entries are
+        still not posted.
+        """
+        response = intent.gateway_response or {}
+        if response.get("reversal_needs_finance") and response.get(
+            "reversal_posting_pending"
+        ):
+            return True
+        if response.get("needs_finance"):
+            return not (
+                claim is not None
+                and claim.status.value == "PAID"
+                and claim.payment_reference == intent.paystack_reference
             )
-        )
-        if record is not None and record.status == ExpenseClaimActionStatus.COMPLETED:
-            record.status = ExpenseClaimActionStatus.FAILED
-            self.db.flush()
+        return False
 
     @staticmethod
     def _intent_matches_claim(intent: PaymentIntent, claim: Any) -> bool:
@@ -2267,7 +2287,7 @@ class PaymentService:
             sent = (Decimal(str(intent.amount)) * Decimal("100")).to_integral_value(
                 rounding=ROUND_HALF_UP
             )
-            if Decimal(str(amount_kobo)) != sent:
+            if abs(Decimal(str(amount_kobo)) - sent) > OUTBOUND_AMOUNT_TOLERANCE_KOBO:
                 return False
         if isinstance(currency, str) and currency:
             if currency.upper() != str(intent.currency_code).upper():
@@ -2332,6 +2352,8 @@ class PaymentService:
                 },
             )
         except Exception as post_error:  # noqa: BLE001 - payment is still recorded
+            if is_db_clash(post_error):
+                raise
             logger.warning(
                 f"Failed to auto-post reimbursement for claim {claim.claim_id}: {post_error}",
                 extra={"claim_id": str(claim.claim_id), "error": str(post_error)},
@@ -2354,6 +2376,8 @@ class PaymentService:
                     system_user_id=claim.created_by_id if claim else None,
                 )
         except Exception as fee_error:  # noqa: BLE001 - payment is still recorded
+            if is_db_clash(fee_error):
+                raise
             logger.warning(
                 "Transfer fee for intent %s not posted: %s",
                 intent.intent_id,
@@ -2451,6 +2475,8 @@ class PaymentService:
         except _PostingRefused:
             raise
         except Exception as e:
+            if is_db_clash(e):
+                raise
             raise _PostingRefused(str(e)) from e
 
     def _update_batch_item_status(
@@ -3057,6 +3083,8 @@ class PaymentService:
             with self.db.begin_nested():
                 self.poll_transfer_status(intent, paystack_config)
         except Exception as exc:  # noqa: BLE001 - recorded, never re-raised
+            if is_db_clash(exc):
+                raise
             return self._record_transfer_poll_failure(
                 intent=intent,
                 error=exc,
@@ -3200,6 +3228,8 @@ class PaymentService:
             with self.db.begin_nested():
                 self.poll_transfer_status(intent, paystack_config)
         except Exception as exc:  # noqa: BLE001 - recorded, never re-raised
+            if is_db_clash(exc):
+                raise
             if self._never_received(intent, exc, moment):
                 self._record_failed(
                     intent,
@@ -3475,6 +3505,8 @@ class PaymentService:
                     result.journal_entry_id
                 )
             except Exception as exc:  # noqa: BLE001 - recorded, retried later
+                if is_db_clash(exc):
+                    raise
                 logger.warning("Error posting reversal: %s", exc)
                 failure = str(exc)[:200]
             if ok:
@@ -3511,6 +3543,8 @@ class PaymentService:
                 fee_ok = True
                 record["fee_reversal_journal_id"] = str(fee_result.journal_entry_id)
             except Exception as exc:  # noqa: BLE001 - recorded
+                if is_db_clash(exc):
+                    raise
                 logger.warning("Error posting fee reversal: %s", exc)
                 failure = failure or str(exc)[:200]
             if not fee_ok:
@@ -3537,7 +3571,7 @@ class PaymentService:
         }
         self.db.flush()
         if not done:
-            self._notify_needs_finance(intent)
+            self._notify_needs_finance(intent, "reversal_needs_finance_notified")
         return done
 
     @staticmethod

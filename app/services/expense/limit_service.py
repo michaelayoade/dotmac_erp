@@ -1604,7 +1604,7 @@ class ExpenseLimitService(ExpenseServiceBase):
                 Employee.organization_id == org_id,
                 Employee.employee_id == approver_id,
             )
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
         if approver is None:
             raise ExpenseLimitServiceError("Approver must be linked to an employee")
