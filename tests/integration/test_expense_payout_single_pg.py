@@ -4,16 +4,13 @@ Two requests for the same claim run in two threads, each with its own
 session and connection. A counting stand-in replaces the payment provider, so
 the assertion is on the number of transfers that would have left the system.
 
-The stand-in session hook holds both threads at their first look at
-``payment_intent`` until both have arrived (or a short timeout passes). That
-is the worst interleaving for code that looks for an existing payout before it
-locks the claim: both look, both find none, and only then do they queue on the
-lock. Code that locks first never lets the second thread get that far, so the
-gate simply times out for it and the run continues.
+Both threads are held at their first look at ``payment_intent`` until both
+have arrived (or a short timeout passes), so the worst interleaving is tried.
 
-Only the ledger posting done after a successful transfer is replaced
-(``process_successful_transfer``), by a stand-in that takes the same locks in
-the same order and records the same two facts: intent COMPLETED, claim PAID.
+Unless a test restores it, the ledger posting done after a successful transfer
+is replaced (``process_successful_transfer``) by a stand-in that takes the same
+locks in the same order and records the same two facts: intent COMPLETED,
+claim PAID.
 """
 
 from __future__ import annotations
@@ -49,6 +46,8 @@ from app.services.finance.payments.paystack_client import PaystackConfig
 from app.services.sync.sub import expenses as sub_expenses
 
 pytestmark = pytest.mark.integration
+
+_REAL_SETTLE = PaymentService.process_successful_transfer
 
 CONFIG = PaystackConfig(
     secret_key="sk_test", public_key="pk_test", webhook_secret="wh_test"
@@ -463,3 +462,25 @@ def test_a_sent_intent_past_its_expiry_is_never_expired_into_a_second_payout(wor
     intents = _intents(world)
     assert len(intents) == 1
     assert intents[0].status == PaymentIntentStatus.PROCESSING
+
+
+def test_immediate_success_is_recorded_by_the_real_settlement(world, monkeypatch):
+    """The Sub route with the real settlement and the real mark-as-paid."""
+    monkeypatch.setattr(PaymentService, "process_successful_transfer", _REAL_SETTLE)
+    world.provider.answer = "success"
+    command = uuid.uuid4()
+    first = _run_together(world, [_sub_call(world, command)])[0]
+    assert not isinstance(first, BaseException), repr(first)
+    assert first.payment_status == "completed"
+    assert first.claim_status == "paid"
+    assert len(world.provider.transfer_calls) == 1
+    intents = _intents(world)
+    assert [i.status for i in intents] == [PaymentIntentStatus.COMPLETED]
+    assert intents[0].transfer_code
+
+    again = _run_together(world, [_sub_call(world, command)])[0]
+    assert not isinstance(again, BaseException), repr(again)
+    assert again.payment_intent_id == first.payment_intent_id
+    assert again.payment_status == "completed"
+    assert again.claim_status == "paid"
+    assert len(world.provider.transfer_calls) == 1
