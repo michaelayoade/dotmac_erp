@@ -56,6 +56,15 @@ _CFG = PaystackConfig(
 _SENTINEL: Any = object()
 
 
+def _claim_lock_then_nothing(claim: Any):
+    """First scalar read is the claim lock; every later lookup finds nothing.
+
+    The later lookups are the other-live-payout check and the batch item.
+    """
+    answers = iter([claim])
+    return lambda *_a, **_k: next(answers, None)
+
+
 def _org_id() -> uuid.UUID:
     return uuid.uuid4()
 
@@ -257,7 +266,7 @@ class TestInitiateExpenseTransfer:
         org_id = _org_id()
         db = MagicMock()
         claim = _make_claim(org_id=org_id)
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
         budget_gate.side_effect = ExpenseLimitServiceError("Weekly budget exhausted")
         with patch(
@@ -284,7 +293,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim  # for the claim lock query
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
 
         transfer_result = _make_paystack_transfer_result(status="pending")
         client_cm = _paystack_client_context(initiate_result=transfer_result)
@@ -315,7 +324,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.side_effect = [claim, None]
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
 
         # process_successful_transfer re-fetches with FOR UPDATE
         execute_result = MagicMock()
@@ -354,7 +363,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
 
         transfer_result = _make_paystack_transfer_result(status="failed")
         client_cm = _paystack_client_context(initiate_result=transfer_result)
@@ -447,7 +456,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id, status=ExpenseClaimStatus.CANCELLED)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
 
         svc = self._svc(db, org_id)
 
@@ -465,7 +474,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id, approver_id=approver_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
         svc = self._svc(db, org_id)
         paystack_client_cm = MagicMock()
         paystack_client = paystack_client_cm.__enter__.return_value
@@ -509,7 +518,7 @@ class TestInitiateExpenseTransfer:
 
         # The first lookup locks the claim; recording the unresolved outcome
         # then checks whether a legacy transfer-batch item exists.
-        db.scalar.side_effect = [claim, None]
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
         client_cm = _paystack_client_context()
         client = client_cm.__enter__.return_value
         client.initiate_transfer.side_effect = PaystackUnreachable(
@@ -548,7 +557,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
         client_cm = _paystack_client_context()
         client = client_cm.__enter__.return_value
         client.initiate_transfer.side_effect = PaystackError(
@@ -575,7 +584,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
         verify_result = _make_paystack_verify_result(
             status="pending",
             transfer_code="TRF_recovered_timeout",
@@ -608,7 +617,7 @@ class TestInitiateExpenseTransfer:
         claim = _make_claim(org_id=org_id)
         intent = _make_intent(org_id=org_id, source_id=claim.claim_id)
 
-        db.scalar.return_value = claim
+        db.scalar.side_effect = _claim_lock_then_nothing(claim)
         verify_result = _make_paystack_verify_result(
             status="pending",
             transfer_code="TRF_recovered_duplicate",

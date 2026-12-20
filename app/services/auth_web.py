@@ -18,7 +18,7 @@ except ImportError:  # pragma: no cover
     UTC = timezone.utc
 
 from typing import TYPE_CHECKING
-from urllib.parse import urlencode, urlparse
+from urllib.parse import urlencode
 
 from fastapi import Request
 from fastapi.responses import HTMLResponse, RedirectResponse
@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 from app.config import settings
 from app.db import SessionLocal
 from app.services.auth_flow import AuthFlow, hash_session_token
+from app.services.safe_redirect import safe_return_path
 from app.templates import templates
 from app.web.deps import WebAuthContext, brand_context, org_brand_context
 
@@ -44,55 +45,21 @@ def _apply_no_cache_headers(response: HTMLResponse) -> HTMLResponse:
 
 
 def _is_safe_redirect_url(url: str, request: Request) -> bool:
-    """Check if a redirect URL is safe (prevents open redirect attacks).
-
-    A URL is considered safe if:
-    - It's a relative path (starts with /)
-    - It's an absolute URL to the same host
-
-    Args:
-        url: The redirect URL to validate
-        request: The current request for host comparison
-
-    Returns:
-        True if the URL is safe to redirect to
-    """
-    if not url:
-        return False
-
-    # Relative URLs are safe
-    if url.startswith("/") and not url.startswith("//"):
-        return True
-
-    # Parse the URL
-    try:
-        parsed = urlparse(url)
-    except ValueError:
-        return False
-
-    # No scheme means it's relative
-    if not parsed.scheme:
-        return url.startswith("/") and not url.startswith("//")
-
-    # Only allow http/https
-    if parsed.scheme not in ("http", "https"):
-        return False
-
-    # Get request host for comparison
-    request_host = request.url.netloc.split(":")[0].lower()
-    target_host = (parsed.netloc.split(":")[0]).lower()
-
-    return target_host == request_host
+    """Check whether a return address is a same-site path (or same-origin URL)."""
+    return _sanitize_redirect_url(url, request, default="") != ""
 
 
 def _sanitize_redirect_url(url: str, request: Request, default: str = "/") -> str:
-    """Sanitize a redirect URL to prevent open redirect attacks.
-
-    Returns the URL if safe, otherwise returns the default.
-    """
-    if _is_safe_redirect_url(url, request):
-        return url
-    logger.warning("Blocked unsafe redirect URL: %s", url)
+    """Return the same-site path for ``url``, or ``default`` when it is refused."""
+    safe = safe_return_path(
+        url,
+        default="",
+        host=request.url.hostname,
+        port=request.url.port,
+    )
+    if safe:
+        return safe
+    logger.warning("Refused return address")
     return default
 
 

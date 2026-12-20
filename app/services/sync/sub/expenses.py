@@ -1229,11 +1229,6 @@ class _ExpenseSyncMixin(_SubSyncBase):
 
         claim = self._require_sub_expense_claim(org_id, source_claim_id)
         initiator = self._require_employee_by_email(org_id, data.initiated_by_email)
-        if claim.status != ExpenseClaimStatus.APPROVED:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Only an approved expense can be paid (status={claim.status.value})",
-            )
         if (
             initiator.person_id
             and claim.employee
@@ -1254,9 +1249,19 @@ class _ExpenseSyncMixin(_SubSyncBase):
                 == command_id,
             )
             .order_by(PaymentIntent.created_at.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
         )
         payment_service = PaymentService(self.db, org_id)
         if intent is None:
+            # A command that has not run yet needs an approved claim. A repeat
+            # of one that has run is answered from its own intent below, even
+            # when the claim has moved on since.
+            if claim.status != ExpenseClaimStatus.APPROVED:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Only an approved expense can be paid (status={claim.status.value})",
+                )
             config = self._require_transfer_config(payment_service)
             intent = payment_service.create_expense_payment_intent(
                 expense_claim_id=claim.claim_id,
@@ -1287,6 +1292,17 @@ class _ExpenseSyncMixin(_SubSyncBase):
                 # may make an explicit new attempt instead of leaving a stale
                 # PENDING intent that blocks reimbursement forever.
                 payment_service.mark_transfer_failed(intent, str(exc))
+            except HTTPException:
+                # A concurrent request with the same or another command id may
+                # have started this very intent first. The intent's own
+                # state, read fresh, is then the answer; only an intent that is
+                # still waiting to be sent keeps the refusal.
+                self.db.refresh(intent)
+                if intent.status in (
+                    PaymentIntentStatus.PENDING,
+                    PaymentIntentStatus.EXPIRED,
+                ):
+                    raise
         refreshed_claim = self._require_sub_expense_claim(org_id, source_claim_id)
         return SubExpensePaymentResponse(
             claim_id=refreshed_claim.claim_id,

@@ -1755,7 +1755,7 @@ class ExpenseClaimMixin(ExpenseServiceBase):
     ) -> ExpenseClaim:
         claim = self.get_claim(org_id, claim_id)
         if isinstance(claim, ExpenseClaim):
-            self.db.refresh(claim, with_for_update=True)
+            self.db.refresh(claim, with_for_update={"of": ExpenseClaim})
         if claim.status == ExpenseClaimStatus.PAID:
             return claim
         if claim.status != ExpenseClaimStatus.APPROVED:

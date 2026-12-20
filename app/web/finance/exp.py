@@ -5,7 +5,6 @@ HTML template routes for expense management.
 """
 
 import logging
-from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -15,6 +14,7 @@ from app.services.expense.dashboard_web import expense_dashboard_service
 from app.services.expense.web import expense_claims_web_service
 from app.services.finance.exp.expense import expense_service
 from app.services.finance.exp.web import expense_web_service
+from app.services.safe_redirect import safe_return_path
 from app.templates import templates
 from app.web.deps import (
     WebAuthContext,
@@ -82,17 +82,18 @@ def _safe_return_to(request: Request, fallback: str = "/expense") -> str:
     )
     if not candidate:
         candidate = request.headers.get("referer") or request.headers.get("referrer")
-    if not candidate:
-        return fallback
-    parsed = urlparse(candidate)
-    if parsed.scheme or parsed.netloc:
-        if request.url.hostname and parsed.hostname != request.url.hostname:
-            return fallback
-        path = parsed.path or ""
-        if parsed.query:
-            path = f"{path}?{parsed.query}"
-        return path or fallback
-    return candidate if candidate.startswith("/") else fallback
+    return _checked_return_to(request, candidate, fallback)
+
+
+def _checked_return_to(
+    request: Request, candidate: str | None, fallback: str = "/expense"
+) -> str:
+    return safe_return_path(
+        candidate,
+        fallback,
+        host=request.url.hostname,
+        port=request.url.port,
+    )
 
 
 # =============================================================================
@@ -680,7 +681,11 @@ def create_expense(
         logger.exception("Failed to create expense")
         context = base_context(request, auth, "New Expense", "expenses", db=db)
         context.update(expense_web_service.form_context(db, str(auth.organization_id)))
-        context["return_to"] = return_to or _safe_return_to(request)
+        context["return_to"] = (
+            _checked_return_to(request, return_to)
+            if return_to
+            else _safe_return_to(request)
+        )
         context["error"] = (
             "Unable to create expense. Please check the details and try again."
         )
