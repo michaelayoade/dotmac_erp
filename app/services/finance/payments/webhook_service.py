@@ -384,6 +384,8 @@ class WebhookService:
             completed_at=completed_at,
             gateway_response=data,
             fee_kobo=fee_kobo,
+            provider_amount_kobo=data.get("amount"),
+            provider_currency=data.get("currency"),
         )
 
         logger.info(

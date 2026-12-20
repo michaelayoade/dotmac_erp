@@ -10,6 +10,7 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Any, cast
+from urllib.parse import quote
 
 import httpx
 
@@ -99,7 +100,8 @@ _FEE_FIELD_NAMES = ("fee", "fees")
 def extract_transfer_fee(data: dict[str, Any]) -> int | None:
     """The transfer fee in kobo from a provider payload, if it carries one.
 
-    The one place the fee field names are listed.
+    The one place the payout path lists the fee field names. A fee sent under
+    any other name is not recorded.
     """
     for name in _FEE_FIELD_NAMES:
         value = data.get(name)
@@ -138,10 +140,8 @@ def is_transfer_not_found(error: BaseException) -> bool:
     status = error.status_code
     if status in _NOT_A_VERDICT_STATUSES or (status is not None and status >= 500):
         return False
-    if status == 404:
-        return True
     text = str(error.message or "").lower()
-    if status is not None and status != 400:
+    if status is not None and status not in (400, 404):
         return False
     return any(marker in text for marker in _NOT_FOUND_MARKERS)
 
@@ -161,7 +161,8 @@ def is_clear_refusal(error: BaseException) -> bool:
         return False
     if is_duplicate_reference(error):
         return False
-    return "timed out" not in str(error.message or "").lower()
+    message = str(error.message or "").lower()
+    return "timed out" not in message and "timeout" not in message
 
 
 @dataclass
@@ -807,7 +808,7 @@ class PaystackClient:
         try:
             data = self._request(
                 "GET",
-                f"/transfer/verify/{reference}",
+                f"/transfer/verify/{quote(str(reference), safe='')}",
                 operation="verify_transfer",
             )
         except httpx.HTTPStatusError as e:

@@ -6,6 +6,7 @@ Handles payment intent creation and processing for Paystack integration.
 
 import enum
 import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -20,7 +21,7 @@ from typing import Any, cast
 from uuid import UUID, uuid4
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models.domain_settings import SettingDomain
@@ -1106,7 +1107,7 @@ class PaymentService:
                 with PaystackClient(paystack_config) as client:
                     verified = client.verify_transfer(old.paystack_reference)
             except Exception as exc:  # noqa: BLE001 - only a clear not-found passes
-                if is_transfer_not_found(exc):
+                if is_transfer_not_found(exc) and not old.transfer_code:
                     continue
                 raise HTTPException(
                     status_code=409,
@@ -1124,7 +1125,12 @@ class PaymentService:
                 if verified.transfer_code and not old.transfer_code:
                     old.transfer_code = verified.transfer_code
                 self.process_successful_transfer(
-                    old, now, evidence, fee_kobo=verified.fee
+                    old,
+                    now,
+                    evidence,
+                    fee_kobo=verified.fee,
+                    provider_amount_kobo=verified.amount,
+                    provider_currency=verified.currency,
                 )
                 self.db.commit()
                 raise HTTPException(
@@ -1146,11 +1152,22 @@ class PaymentService:
                 self.db.flush()
                 self._commit_and_refresh(old)
                 return old
+            logger.error(
+                "Earlier payout attempt %s for claim %s has provider status %r, "
+                "which is not settled; a new payout is refused",
+                old.intent_id,
+                claim_id,
+                status,
+                extra={
+                    "intent_id": str(old.intent_id),
+                    "organization_id": str(self.organization_id),
+                },
+            )
             raise HTTPException(
                 status_code=409,
                 detail=(
-                    "An earlier payout attempt for this claim is in a state that "
-                    "cannot be read yet."
+                    "An earlier payout attempt for this claim has provider "
+                    f"status '{status[:40]}', which is not settled yet."
                 ),
             )
         return _RESTART if restart else None
@@ -1312,6 +1329,10 @@ class PaymentService:
                 status_code=400, detail="No amount payable for this claim"
             )
 
+        # A completed paid-step record from an earlier payout would make the next
+        # settlement a no-op; the claim is approved again, so it is re-opened.
+        self._reopen_completed_paid_step(claim)
+
         # Extract bank details from the immutable claim snapshot when the Sub
         # destination contract is present. Only the payment owner decrypts the
         # account number; callers and normal claim projections receive last4.
@@ -1382,7 +1403,8 @@ class PaymentService:
 
         # Generate unique reference
         short_uuid = uuid4().hex[:8]
-        reference = f"EXP-{claim.claim_number}-{short_uuid}"
+        safe_number = re.sub(r"[^A-Za-z0-9_=-]", "-", str(claim.claim_number))
+        reference = f"EXP-{safe_number}-{short_uuid}"
 
         # Amount in kobo (Naira * 100) - use round to avoid truncation
         int(
@@ -1742,6 +1764,21 @@ class PaymentService:
                 gateway_response=evidence,
                 reason=getattr(result, "reason", None),
             )
+        elif (status == "success" or status in _PAYSTACK_IN_FLIGHT_STATUSES) and not (
+            code or intent.transfer_code
+        ):
+            # An accepted answer without a transfer code identifies nothing we
+            # can poll; the outcome stays unknown and is resolved by reference.
+            reason = "Provider accepted the transfer but returned no transfer code"
+            self._settle_indeterminate(
+                intent,
+                reason=reason,
+                stage="initiation",
+                marker="empty_transfer_code",
+                announce=True,
+            )
+            self._commit_and_refresh(intent)
+            raise TransferOutcomeUnknown(intent.intent_id, reason)
         elif status == "success" or status in _PAYSTACK_IN_FLIGHT_STATUSES:
             # Never settled from the send answer: the notice or the poller
             # settles it, on a fresh row, with the fee.
@@ -1925,6 +1962,8 @@ class PaymentService:
         completed_at: datetime,
         gateway_response: dict[str, Any],
         fee_kobo: int | None = None,
+        provider_amount_kobo: Any = None,
+        provider_currency: Any = None,
     ) -> None:
         """Settle a transfer the provider reports as successful.
 
@@ -1975,7 +2014,39 @@ class PaymentService:
 
         claim = self._load_claim_for_intent(intent)
         needs_finance = False
-        if claim is not None:
+        if not self._provider_matches_intent(
+            intent, provider_amount_kobo, provider_currency
+        ):
+            needs_finance = True
+            logger.error(
+                "Transfer %s succeeded but the provider's amount or currency "
+                "differs from the payout record; it needs Finance",
+                intent.intent_id,
+                extra={
+                    "intent_id": str(intent.intent_id),
+                    "organization_id": str(self.organization_id),
+                },
+            )
+        elif claim is not None and not self._intent_matches_claim(intent, claim):
+            # What was sent is not what the claim says now. The payout is
+            # recorded as it happened; the claim is left for Finance.
+            needs_finance = True
+            logger.error(
+                "Transfer %s succeeded for %s %s but claim %s now says %s %s; "
+                "the claim was left alone and needs Finance",
+                intent.intent_id,
+                intent.currency_code,
+                intent.amount,
+                claim.claim_id,
+                claim.currency_code,
+                claim.net_payable_amount,
+                extra={
+                    "intent_id": str(intent.intent_id),
+                    "claim_id": str(claim.claim_id),
+                    "organization_id": str(self.organization_id),
+                },
+            )
+        elif claim is not None:
             if claim.status == ExpenseClaimStatus.APPROVED:
                 try:
                     with self.db.begin_nested():
@@ -2000,6 +2071,24 @@ class PaymentService:
                         intent.source_id,
                         intent.intent_id,
                     )
+                else:
+                    if not (
+                        claim.status == ExpenseClaimStatus.PAID
+                        and claim.payment_reference == intent.paystack_reference
+                    ):
+                        needs_finance = True
+                        logger.error(
+                            "Transfer %s succeeded but claim %s is still %s "
+                            "after the paid step; it needs Finance",
+                            intent.intent_id,
+                            claim.claim_id,
+                            claim.status.value,
+                            extra={
+                                "intent_id": str(intent.intent_id),
+                                "claim_id": str(claim.claim_id),
+                                "organization_id": str(self.organization_id),
+                            },
+                        )
             elif (
                 claim.status == ExpenseClaimStatus.PAID
                 and claim.payment_reference == intent.paystack_reference
@@ -2070,6 +2159,9 @@ class PaymentService:
         if fee_amount and fee_amount > Decimal("0"):
             self._post_fee_for(intent, claim, completed_at)
 
+        if self.intent_needs_finance(intent):
+            self._notify_needs_finance(intent)
+
         logger.info(
             f"Processed successful transfer for intent {intent.intent_id}",
             extra={
@@ -2079,6 +2171,108 @@ class PaymentService:
                 "fee_amount": str(fee_amount) if fee_amount else None,
             },
         )
+
+    @staticmethod
+    def intent_needs_finance(intent: PaymentIntent) -> bool:
+        """The payout carries a flag asking Finance to look at it."""
+        response = intent.gateway_response or {}
+        return bool(
+            response.get("needs_finance") or response.get("reversal_needs_finance")
+        )
+
+    def _notify_needs_finance(self, intent: PaymentIntent) -> None:
+        """Tell the people who hold the reimbursement permission, once per payout.
+
+        Runs in a savepoint: a notification problem never undoes the payout
+        record. The intent remembers that it was announced.
+        """
+        response = intent.gateway_response or {}
+        if response.get("needs_finance_notified") or not intent.source_id:
+            return
+        try:
+            with self.db.begin_nested():
+                from app.models.notification import (
+                    EntityType,
+                    NotificationChannel,
+                    NotificationType,
+                )
+                from app.services.notification import NotificationService
+                from app.services.rbac import get_users_with_permission
+
+                recipients = {
+                    person_role.person_id
+                    for person_role in get_users_with_permission(
+                        self.db, self.organization_id, "expense:claims:reimburse"
+                    )
+                }
+                if recipients:
+                    NotificationService().create_many(
+                        self.db,
+                        self.organization_id,
+                        recipients,
+                        EntityType.EXPENSE,
+                        intent.source_id,
+                        NotificationType.ALERT,
+                        "Payout needs Finance",
+                        f"Payout {intent.paystack_reference} needs Finance.",
+                        channel=NotificationChannel.BOTH,
+                        action_url=f"/finance/payments/reimburse/{intent.source_id}",
+                    )
+        except Exception:  # noqa: BLE001 - a notice problem never undoes the payout
+            logger.exception(
+                "Could not notify Finance about payout %s", intent.intent_id
+            )
+            return
+        intent.gateway_response = {**response, "needs_finance_notified": True}
+        self.db.flush()
+
+    def _reopen_completed_paid_step(self, claim: Any) -> None:
+        """Mark a COMPLETED paid-step record FAILED while the claim is APPROVED."""
+        from app.models.expense.expense_claim_action import (
+            ExpenseClaimAction,
+            ExpenseClaimActionStatus,
+            ExpenseClaimActionType,
+        )
+
+        record = self.db.scalar(
+            select(ExpenseClaimAction).where(
+                ExpenseClaimAction.organization_id == self.organization_id,
+                ExpenseClaimAction.claim_id == claim.claim_id,
+                ExpenseClaimAction.action_type == ExpenseClaimActionType.MARK_PAID,
+            )
+        )
+        if record is not None and record.status == ExpenseClaimActionStatus.COMPLETED:
+            record.status = ExpenseClaimActionStatus.FAILED
+            self.db.flush()
+
+    @staticmethod
+    def _intent_matches_claim(intent: PaymentIntent, claim: Any) -> bool:
+        """The amount and currency sent are the amount and currency now owed."""
+        owed = getattr(claim, "net_payable_amount", None)
+        if owed is None or intent.amount is None:
+            return False
+        if Decimal(str(owed)) != Decimal(str(intent.amount)):
+            return False
+        currency = getattr(claim, "currency_code", None)
+        return not currency or currency == intent.currency_code
+
+    @staticmethod
+    def _provider_matches_intent(
+        intent: PaymentIntent, amount_kobo: Any = None, currency: Any = None
+    ) -> bool:
+        """The provider's amount and currency, where stated, are the intent's."""
+        if isinstance(amount_kobo, (int, float, Decimal)) and not isinstance(
+            amount_kobo, bool
+        ):
+            sent = (Decimal(str(intent.amount)) * Decimal("100")).to_integral_value(
+                rounding=ROUND_HALF_UP
+            )
+            if Decimal(str(amount_kobo)) != sent:
+                return False
+        if isinstance(currency, str) and currency:
+            if currency.upper() != str(intent.currency_code).upper():
+                return False
+        return True
 
     def _load_claim_for_intent(self, intent: PaymentIntent) -> Any:
         """The expense claim an intent pays, read fresh; None for other sources."""
@@ -2462,6 +2656,8 @@ class PaymentService:
                 completed_at=datetime.now(UTC),
                 gateway_response={"polled": True, "transfer_status": result.status},
                 fee_kobo=result.fee,
+                provider_amount_kobo=result.amount,
+                provider_currency=result.currency,
             )
         elif result.status == "failed":
             self.mark_transfer_failed(
@@ -2613,10 +2809,23 @@ class PaymentService:
                 .where(
                     PaymentIntent.organization_id == organization_id,
                     PaymentIntent.direction == PaymentDirection.OUTBOUND,
-                    PaymentIntent.status == PaymentIntentStatus.INDETERMINATE,
                     PaymentIntent.source_type == "EXPENSE_CLAIM",
+                    PaymentIntent.status.in_(
+                        [
+                            PaymentIntentStatus.INDETERMINATE,
+                            PaymentIntentStatus.PROCESSING,
+                        ]
+                    ),
+                    or_(
+                        PaymentIntent.status == PaymentIntentStatus.INDETERMINATE,
+                        PaymentIntent.poll_count >= TRANSFER_POLL_MAX_ATTEMPTS,
+                    ),
                 )
-                .order_by(PaymentIntent.unresolved_since.asc())
+                .order_by(
+                    func.coalesce(
+                        PaymentIntent.unresolved_since, PaymentIntent.created_at
+                    ).asc()
+                )
             ).all()
         )
 
@@ -2635,11 +2844,23 @@ class PaymentService:
         """
         moment = now or datetime.now(UTC)
         oldest = db.scalar(
-            select(func.min(PaymentIntent.unresolved_since)).where(
+            select(
+                func.min(
+                    func.coalesce(
+                        PaymentIntent.unresolved_since, PaymentIntent.created_at
+                    )
+                )
+            ).where(
                 PaymentIntent.organization_id == organization_id,
                 PaymentIntent.direction == PaymentDirection.OUTBOUND,
-                PaymentIntent.status == PaymentIntentStatus.INDETERMINATE,
-                PaymentIntent.unresolved_since.isnot(None),
+                PaymentIntent.source_type == "EXPENSE_CLAIM",
+                or_(
+                    PaymentIntent.status == PaymentIntentStatus.INDETERMINATE,
+                    and_(
+                        PaymentIntent.status == PaymentIntentStatus.PROCESSING,
+                        PaymentIntent.poll_count >= TRANSFER_POLL_MAX_ATTEMPTS,
+                    ),
+                ),
             )
         )
         if oldest is None:
@@ -2947,7 +3168,11 @@ class PaymentService:
                 error="intent not found in this organization",
             )
 
-        if intent.status != PaymentIntentStatus.INDETERMINATE:
+        stuck_processing = (
+            intent.status == PaymentIntentStatus.PROCESSING
+            and intent.poll_count >= TRANSFER_POLL_MAX_ATTEMPTS
+        )
+        if intent.status != PaymentIntentStatus.INDETERMINATE and not stuck_processing:
             logger.info(
                 "Skipped resolving intent %s - no longer unresolved (status=%s)",
                 intent.intent_id,
@@ -2992,7 +3217,7 @@ class PaymentService:
             outcome = TransferPollOutcome.FAILED
         elif intent.status == PaymentIntentStatus.REVERSED:
             outcome = TransferPollOutcome.REVERSED
-        elif intent.status == PaymentIntentStatus.PROCESSING:
+        elif intent.status == PaymentIntentStatus.PROCESSING and not stuck_processing:
             outcome = TransferPollOutcome.STILL_PENDING
         else:
             # Still INDETERMINATE: Paystack was reached but said nothing this
@@ -3038,7 +3263,7 @@ class PaymentService:
         ``payment_transfer_unresolved_oldest_age_seconds``.
         """
         threshold = self.resolve_transfer_unresolved_alert_threshold()
-        unresolved_since = intent.unresolved_since
+        unresolved_since = intent.unresolved_since or intent.created_at
         if unresolved_since is not None and unresolved_since.tzinfo is None:
             unresolved_since = unresolved_since.replace(tzinfo=UTC)
         age = (now - unresolved_since) if unresolved_since else timedelta(0)
@@ -3180,11 +3405,16 @@ class PaymentService:
             and claim.status == ExpenseClaimStatus.PAID
             and claim.payment_reference == intent.paystack_reference
         ):
-            self._reverse_posted_entries(intent, claim, reversed_at)
+            self._reverse_posted_entries(
+                intent, claim, reversed_at, paid_by_this_transfer=True
+            )
             from app.services.expense.expense_service import ExpenseService
 
             ExpenseService(self.db).reopen_after_return(self.organization_id, claim)
             self.db.flush()
+        elif intent.fee_journal_id and intent.fee_amount:
+            # A transfer that did not pay the claim still has its fee to reverse.
+            self._reverse_posted_entries(intent, claim, reversed_at)
 
         logger.info(
             f"Processed transfer reversal for intent {intent.intent_id}",
@@ -3196,57 +3426,70 @@ class PaymentService:
         intent: PaymentIntent,
         claim: Any,
         reversed_at: datetime,
+        *,
+        paid_by_this_transfer: bool = False,
     ) -> bool:
         """Reverse the reimbursement and fee journals of a returned transfer.
 
-        Each posting runs in its own savepoint. Both original and reversal
-        journal ids are kept on the intent. The claim's reimbursement journal id
-        is cleared only once its reversal has posted; until then the claim
-        cannot be paid again. Returns True when nothing is left to post.
+        Each posting runs in its own savepoint. Original and reversal journal
+        ids are kept on the intent. The reimbursement journal reversed is the one
+        recorded on this intent; the claim's current journal is read only when
+        this transfer paid the claim and nothing is recorded yet. The claim's
+        reimbursement journal id is cleared only once its reversal has posted,
+        and only if it is still the journal that was reversed. A journal that
+        was already reversed by hand counts as reversed. Returns True when
+        nothing is left to post.
         """
         from app.services.expense.expense_posting_adapter import ExpensePostingAdapter
 
         record: dict[str, Any] = {}
-        user_id = claim.created_by_id
+        prior = intent.gateway_response or {}
+        user_id = getattr(claim, "created_by_id", None) if claim is not None else None
         done = True
+        failure: str | None = None
 
-        original_id = claim.reimbursement_journal_id
-        if original_id:
-            record["reimbursement_journal_id"] = str(original_id)
+        original_id = prior.get("reimbursement_journal_id")
+        if not original_id and paid_by_this_transfer and claim is not None:
+            original_id = claim.reimbursement_journal_id
+        if original_id and not prior.get("reimbursement_reversal_journal_id"):
+            original_uuid = coerce_uuid(original_id)
+            record["reimbursement_journal_id"] = str(original_uuid)
             ok = False
-            if user_id and intent.bank_account_id:
-                try:
-                    with self.db.begin_nested():
-                        result = ExpensePostingAdapter.post_expense_reimbursement_reversal(
-                            db=self.db,
-                            organization_id=self.organization_id,
-                            claim_id=claim.claim_id,
-                            original_journal_id=original_id,
-                            posting_date=reversed_at.date(),
-                            posted_by_user_id=user_id,
-                            bank_account_id=intent.bank_account_id,
-                            reason=f"Transfer reversed: {intent.paystack_reference}",
-                            correlation_id=str(intent.intent_id),
-                        )
-                        if not (result.success and result.journal_entry_id):
-                            raise _PostingRefused(result.message)
-                    ok = True
-                    record["reimbursement_reversal_journal_id"] = str(
-                        result.journal_entry_id
+            try:
+                with self.db.begin_nested():
+                    result = ExpensePostingAdapter.post_expense_reimbursement_reversal(
+                        db=self.db,
+                        organization_id=self.organization_id,
+                        claim_id=intent.source_id,
+                        original_journal_id=original_uuid,
+                        posting_date=reversed_at.date(),
+                        posted_by_user_id=user_id,
+                        bank_account_id=intent.bank_account_id,
+                        reason=f"Transfer reversed: {intent.paystack_reference}",
+                        correlation_id=str(intent.intent_id),
                     )
-                except Exception as exc:  # noqa: BLE001 - recorded, retried later
-                    logger.warning("Error posting reversal: %s", exc)
+                    if not (result.success and result.journal_entry_id):
+                        raise _PostingRefused(result.message)
+                ok = True
+                record["reimbursement_reversal_journal_id"] = str(
+                    result.journal_entry_id
+                )
+            except Exception as exc:  # noqa: BLE001 - recorded, retried later
+                logger.warning("Error posting reversal: %s", exc)
+                failure = str(exc)[:200]
             if ok:
-                claim.reimbursement_journal_id = None
+                if (
+                    claim is not None
+                    and claim.reimbursement_journal_id == original_uuid
+                ):
+                    claim.reimbursement_journal_id = None
             else:
                 done = False
 
         if (
             intent.fee_journal_id
             and intent.fee_amount
-            and user_id
-            and intent.bank_account_id
-            and not (intent.gateway_response or {}).get("fee_reversal_journal_id")
+            and not prior.get("fee_reversal_journal_id")
         ):
             record["fee_journal_id"] = str(intent.fee_journal_id)
             fee_ok = False
@@ -3269,15 +3512,32 @@ class PaymentService:
                 record["fee_reversal_journal_id"] = str(fee_result.journal_entry_id)
             except Exception as exc:  # noqa: BLE001 - recorded
                 logger.warning("Error posting fee reversal: %s", exc)
+                failure = failure or str(exc)[:200]
             if not fee_ok:
                 done = False
 
+        if not done:
+            logger.error(
+                "Reversal entries for returned transfer %s could not be posted "
+                "and need Finance: %s",
+                intent.intent_id,
+                failure,
+                extra={
+                    "intent_id": str(intent.intent_id),
+                    "organization_id": str(self.organization_id),
+                },
+            )
+            record["reversal_needs_finance"] = True
+        elif prior.get("reversal_needs_finance"):
+            record["reversal_needs_finance"] = False
         intent.gateway_response = {
-            **(intent.gateway_response or {}),
+            **prior,
             **record,
             "reversal_posting_pending": not done,
         }
         self.db.flush()
+        if not done:
+            self._notify_needs_finance(intent)
         return done
 
     @staticmethod
@@ -3314,8 +3574,7 @@ class PaymentService:
         ):
             return True
         claim = self._load_claim_for_intent(intent)
-        if claim is None:
-            return True
-        # A retry is a new posting event: it is dated when it is made.
+        # A retry is a new posting event: it is dated when it is made. It
+        # reverses only the journals recorded on this intent.
         when = reversed_at or datetime.now(UTC)
         return self._reverse_posted_entries(intent, claim, when)

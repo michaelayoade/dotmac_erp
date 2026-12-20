@@ -210,7 +210,8 @@ def real_world(engine, monkeypatch):
 
 
 def _build_world(engine, monkeypatch, *, real_settlement: bool):
-    sessions = sessionmaker(bind=engine)
+    # Application sessions: autoflush off, expire on commit.
+    sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=True)
     org_id = uuid.uuid4()
     source_claim_id = f"sub-claim-{uuid.uuid4().hex[:8]}"
     with sessions() as setup:
@@ -278,7 +279,7 @@ def _build_world(engine, monkeypatch, *, real_settlement: bool):
         lambda _self, _org, _email: SimpleNamespace(person_id=None),
     )
 
-    def settle(self, intent, completed_at, gateway_response, fee_kobo=None):
+    def settle(self, intent, completed_at, gateway_response, fee_kobo=None, **_extra):
         # Same lock order as the real method: claim row, then the intent.
         self.db.execute(
             select(ExpenseClaim.claim_id)
@@ -332,7 +333,9 @@ def _run_together(world, jobs: list[Callable[[Session], Any]]) -> list[Any]:
         pass
 
     event.listen(GatedSession, "do_orm_execute", gate.hook)
-    factory = sessionmaker(bind=world.engine, class_=GatedSession)
+    factory = sessionmaker(
+        bind=world.engine, class_=GatedSession, autoflush=False, expire_on_commit=True
+    )
     results: list[Any] = [None] * len(jobs)
 
     def worker(index: int, job: Callable[[Session], Any]) -> None:

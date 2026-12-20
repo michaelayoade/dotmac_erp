@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import httpx
 import pytest
 
 from app.services.finance.payments.paystack_client import (
@@ -19,7 +20,9 @@ from app.services.finance.payments.paystack_client import (
 @pytest.mark.parametrize(
     ("error", "expected"),
     [
-        (PaystackError("Failed to verify transfer: HTTP 404", status_code=404), True),
+        (PaystackError("Failed to verify transfer: HTTP 404", status_code=404), False),
+        (PaystackError("HTTP 404: Transfer not found", status_code=404), True),
+        (PaystackError("HTTP 404: Not found; code=not_found", status_code=404), False),
         (PaystackError("HTTP 400: Transfer not found", status_code=400), True),
         (PaystackError("Transfer not found"), True),
         (PaystackError("code=transfer_not_found", status_code=400), True),
@@ -124,3 +127,78 @@ def test_a_status_false_body_is_still_an_answered_refusal(monkeypatch):
         client.verify_transfer("R")
     assert not isinstance(err.value, PaystackUnreachable)
     assert is_transfer_not_found(err.value)
+
+
+def _answering(monkeypatch, response):
+    client = PaystackClient(PaystackConfig("sk", "pk", "wh"))
+    seen = {}
+
+    def request(method, url, **kwargs):
+        seen["url"] = url
+        return response
+
+    monkeypatch.setattr(
+        client,
+        "_get_client",
+        lambda: type("C", (), {"request": staticmethod(request)})(),
+    )
+    return client, seen
+
+
+def _http(status, **kwargs):
+    return httpx.Response(
+        status, request=httpx.Request("GET", "https://api.invalid/x"), **kwargs
+    )
+
+
+def test_the_exact_provider_answer_for_an_unknown_transfer_is_not_found(monkeypatch):
+    response = _http(
+        404,
+        json={"status": False, "message": "Transfer not found", "code": "not_found"},
+    )
+    client, _ = _answering(monkeypatch, response)
+    with pytest.raises(PaystackError) as err:
+        client.verify_transfer("R")
+    assert is_transfer_not_found(err.value)
+
+
+def test_an_html_404_is_not_a_not_found_answer(monkeypatch):
+    client, _ = _answering(monkeypatch, _http(404, text="<html>gateway</html>"))
+    with pytest.raises(PaystackError) as err:
+        client.verify_transfer("R")
+    assert not is_transfer_not_found(err.value)
+
+
+def test_a_json_404_with_only_the_code_is_not_a_not_found_answer(monkeypatch):
+    response = _http(
+        404, json={"status": False, "message": "Route", "code": "not_found"}
+    )
+    client, _ = _answering(monkeypatch, response)
+    with pytest.raises(PaystackError) as err:
+        client.verify_transfer("R")
+    assert not is_transfer_not_found(err.value)
+
+
+def test_the_reference_is_quoted_in_the_verify_path(monkeypatch):
+    response = _http(
+        200,
+        json={
+            "status": True,
+            "data": {
+                "status": "pending",
+                "reference": "R",
+                "amount": 100,
+                "currency": "NGN",
+                "transfer_code": "TRF",
+                "recipient": {"recipient_code": "RCP"},
+            },
+        },
+    )
+    client, seen = _answering(monkeypatch, response)
+    client.verify_transfer("a/b?c d")
+    assert seen["url"].endswith("/transfer/verify/a%2Fb%3Fc%20d")
+
+
+def test_timeout_wording_is_not_a_refusal():
+    assert not is_clear_refusal(PaystackError("Gateway timeout"))
+    assert not is_clear_refusal(PaystackError("Request timed out"))

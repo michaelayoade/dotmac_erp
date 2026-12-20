@@ -56,6 +56,7 @@ def main() -> None:
             expense_claim_id=claim_id,
             reason=args.reason,
             force=args.force,
+            paystack_config=svc.resolve_transfer_polling_config(),
         )
         intent = result.intent
 

@@ -168,6 +168,7 @@ class PaymentWebService:
             PaymentIntentStatus,
         )
         from app.models.people.hr.employee import Employee
+        from app.services.finance.payments.payment_service import PaymentService
 
         expense_claim = db.get(ExpenseClaim, coerce_uuid(expense_claim_id))
         if not expense_claim or expense_claim.organization_id != organization_id:
@@ -299,6 +300,10 @@ class PaymentWebService:
                 "can_retry_transfer": can_retry_transfer,
                 "can_reset_intent": can_reset_intent,
                 "can_check_transfer": can_check_transfer,
+                "needs_finance": bool(
+                    latest_intent is not None
+                    and PaymentService.intent_needs_finance(latest_intent)
+                ),
                 "latest_intent_status": latest_intent_status,
                 "latest_intent_error": latest_intent_error,
                 "latest_intent_id": str(latest_intent.intent_id)
