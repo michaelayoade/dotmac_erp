@@ -1,0 +1,93 @@
+{% extends "admin/base_admin.html" %}
+{% from "components/macros.html" import icon_svg, empty_state %}
+{% from "components/settings_macros.html" import settings_header, settings_messages, settings_actions %}
+{% from "admin/sync/dotmac_sub/_held_payments.html" import held_payments_panel %}
+
+{% block page_title %}Sub Receiving Accounts{% endblock %}
+
+{% block content %}
+<div class="max-w-4xl mx-auto space-y-6">
+    <nav class="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400" aria-label="Breadcrumb">
+        <a href="/admin/settings/hub" class="hover:text-accent-600 dark:hover:text-accent-400 transition-colors">Settings</a>
+        {{ icon_svg("chevron-right", "h-4 w-4") }}
+        <a href="/admin/settings/payments" class="hover:text-accent-600 dark:hover:text-accent-400 transition-colors">Payment Providers</a>
+        {{ icon_svg("chevron-right", "h-4 w-4") }}
+        <span class="font-medium text-slate-900 dark:text-white" aria-current="page">Sub Receiving Accounts</span>
+    </nav>
+
+    {{ settings_header("Sub Receiving Accounts", "") }}
+
+    {{ settings_messages(success=request.query_params.get('saved')) }}
+    {% for message in (errors if errors is defined and errors else []) %}
+    {{ settings_messages(error=message) }}
+    {% endfor %}
+    {% if sub_status != 'ok' %}
+    {{ settings_messages(error=sub_status_text ~ " Saved choices are kept.") }}
+    {% endif %}
+
+    {{ held_payments_panel(held, page_path) }}
+
+    <form method="POST" action="{{ page_path }}" class="space-y-6">
+        {{ request.state.csrf_form | safe }}
+
+        <div class="admin-card p-6 space-y-4">
+            <h3 class="text-lg font-semibold text-slate-900 dark:text-white">Receiving accounts</h3>
+            <div class="table-container">
+                <table class="table">
+                    <thead>
+                        <tr>
+                            <th scope="col">Account</th>
+                            <th scope="col" class="hidden sm:table-cell">Last 4</th>
+                            <th scope="col" class="hidden sm:table-cell">Currency</th>
+                            <th scope="col">Bank account</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in rows %}
+                        {% set field = row_field_prefix ~ row.account_id %}
+                        <tr>
+                            <td class="font-medium text-slate-900 dark:text-white">
+                                <label for="{{ field }}">{{ row.name if row.name else 'Not listed by Sub' }}</label>
+                                {% if row.is_active == false %}<span class="text-xs text-slate-500 dark:text-slate-400">(inactive)</span>{% endif %}
+                            </td>
+                            <td class="hidden sm:table-cell font-mono tabular-nums">{{ row.last4 if row.last4 else '—' }}</td>
+                            <td class="hidden sm:table-cell">{{ row.currency if row.currency else '—' }}</td>
+                            <td>
+                                <select id="{{ field }}" name="{{ field }}" class="form-select">
+                                    <option value="">Not set</option>
+                                    {% for option in bank_options if not row.currency or option.currency == row.currency or option.id == row.selected %}
+                                    <option value="{{ option.id }}" {{ 'selected' if option.id == row.selected else '' }}>{{ option.label }}</option>
+                                    {% endfor %}
+                                    {% if row.selected and row.selected in unavailable_ids %}
+                                    <option value="{{ row.selected }}" selected>Unavailable bank account</option>
+                                    {% endif %}
+                                </select>
+                            </td>
+                        </tr>
+                        {% else %}
+                        <tr><td colspan="4">{{ empty_state("No receiving accounts") }}</td></tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="admin-card p-6 space-y-4">
+            <div>
+                <label for="{{ cash_field }}" class="form-label">Cash</label>
+                <select id="{{ cash_field }}" name="{{ cash_field }}" class="form-select">
+                    <option value="">Not set</option>
+                    {% for option in bank_options %}
+                    <option value="{{ option.id }}" {{ 'selected' if option.id == cash_selected else '' }}>{{ option.label }}</option>
+                    {% endfor %}
+                    {% if cash_selected and cash_selected in unavailable_ids %}
+                    <option value="{{ cash_selected }}" selected>Unavailable bank account</option>
+                    {% endif %}
+                </select>
+            </div>
+        </div>
+
+        {{ settings_actions("/admin/settings/payments", "Save") }}
+    </form>
+</div>
+{% endblock %}

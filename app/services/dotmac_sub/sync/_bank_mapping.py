@@ -15,7 +15,12 @@ from app.models.finance.banking.bank_statement import (
     StatementLineType,
 )
 from app.models.finance.gl.account import Account
+from app.services.dotmac_sub.bank_eligibility import eligible_bank_account_id
 from app.services.dotmac_sub.client import PaymentRecord
+from app.services.dotmac_sub.receiving_accounts import (
+    bank_for_receiving_account,
+    cash_bank,
+)
 from app.services.settings_spec import resolve_value
 
 
@@ -31,14 +36,24 @@ class MissingPaymentBankMappingError(ValueError):
     error_code = "dotmac_sub_payment_bank_mapping_missing"
 
     def __init__(
-        self, payment_id: str, channel_id: str | None, currency_code: str
+        self,
+        payment_id: str,
+        channel_id: str | None,
+        currency_code: str,
+        collection_account_id: str | None = None,
     ) -> None:
         self.source_payment_id = payment_id
         self.channel_id = channel_id
         self.currency_code = currency_code
+        self.collection_account_id = collection_account_id
+        account = (
+            f" and receiving account {collection_account_id}"
+            if collection_account_id
+            else ""
+        )
         super().__init__(
             f"Payment {payment_id}: no active ERP bank/GL mapping for "
-            f"channel {channel_id or '<unset>'} in {currency_code}; "
+            f"channel {channel_id or '<unset>'}{account} in {currency_code}; "
             "configure the mapping and replay this source payment"
         )
 
@@ -100,6 +115,7 @@ class BankMappingMixin:
     ) -> UUID | None:
         name = _norm(self._channel_name(channel_id))
         cache_key = f"{channel_id or ''}:{currency_code}"
+        explicit_cash = False
         if name:
             cached = self._bank_account_mapping.get(cache_key)
             if cached:
@@ -107,7 +123,10 @@ class BankMappingMixin:
             for fragment, erp_fragment in self._bank_name_mapping.items():
                 if _norm(fragment) and _norm(fragment) in name:
                     if erp_fragment is None:
-                        return None
+                        # The explicit cash rule: no bank by name. Only the
+                        # chosen receiving account or cash account may answer.
+                        explicit_cash = True
+                        break
                     acct = (
                         self._get_paystack_collection_bank(currency_code)
                         if _norm(fragment) == "paystack"
@@ -118,11 +137,45 @@ class BankMappingMixin:
                     # An explicitly configured but unavailable bank is not
                     # permission to post to an unrelated default account.
                     return acct
+        if explicit_cash:
+            return self._bank_from_receiving_settings(payment, currency_code, cash=True)
         # Missing/unknown source channels are not permission to choose the
         # first bank. A legacy Paystack reference must have provider-imported
         # evidence; otherwise the existing preflight quarantines the row.
         if payment is not None:
-            return self._paystack_bank_from_statement(payment, currency_code)
+            evidence = self._paystack_bank_from_statement(payment, currency_code)
+            if evidence is not None:
+                return evidence
+            return self._bank_from_receiving_settings(
+                payment, currency_code, cash=False
+            )
+        return None
+
+    def _bank_from_receiving_settings(
+        self,
+        payment: PaymentRecord | None,
+        currency_code: str,
+        *,
+        cash: bool,
+    ) -> UUID | None:
+        """Finance's saved choice, for a payment no name rule or evidence routes.
+
+        The answer depends on the payment (its receiving account), not only on
+        its channel, so it is never stored in the per-channel cache. An entry
+        that is no longer eligible is treated as absent: nothing here falls
+        back to a default or first bank.
+        """
+        if payment is not None and payment.collection_account_id:
+            bank_id = bank_for_receiving_account(
+                self.db,
+                self.organization_id,
+                payment.collection_account_id,
+                currency_code,
+            )
+            if bank_id is not None:
+                return bank_id
+        if cash:
+            return cash_bank(self.db, self.organization_id, currency_code)
         return None
 
     def _get_paystack_collection_bank(self, currency_code: str) -> UUID | None:
@@ -138,18 +191,8 @@ class BankMappingMixin:
             bank_id = UUID(str(collection_id))
         except (ValueError, TypeError):
             return None
-        return self.db.scalar(
-            select(BankAccount.bank_account_id)
-            .join(Account, Account.account_id == BankAccount.gl_account_id)
-            .where(
-                BankAccount.bank_account_id == bank_id,
-                BankAccount.organization_id == self.organization_id,
-                BankAccount.status == BankAccountStatus.active,
-                BankAccount.currency_code == currency_code,
-                Account.organization_id == self.organization_id,
-                Account.is_active.is_(True),
-                Account.is_posting_allowed.is_(True),
-            )
+        return eligible_bank_account_id(
+            self.db, self.organization_id, bank_id, currency_code
         )
 
     def _paystack_bank_from_statement(

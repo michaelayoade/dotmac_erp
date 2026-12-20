@@ -16,6 +16,9 @@ from starlette.datastructures import UploadFile
 
 from app.services import formatters as _date_formatters
 from app.services.admin.settings_web import admin_settings_web_service
+from app.services.admin.sub_receiving_accounts_web import (
+    sub_receiving_accounts_web_service,
+)
 from app.services.admin.web import admin_web_service
 from app.services.branding_assets import delete_branding_asset, save_branding_asset
 from app.services.hooks.web import service_hook_web_service
@@ -1896,6 +1899,60 @@ async def admin_settings_paystack_update(
 
     return RedirectResponse(
         url="/admin/settings/payments/paystack?saved=1", status_code=303
+    )
+
+
+@router.get("/settings/payments/sub-receiving-accounts", response_class=HTMLResponse)
+def admin_settings_sub_receiving_accounts(
+    request: Request,
+    db: Session = Depends(get_db),
+    auth: WebAuthContext = Depends(optional_web_auth),
+):
+    """Sub receiving account -> v1 bank account settings page."""
+    context = _admin_base_context(request, auth, "Sub Receiving Accounts", db)
+    if auth and auth.organization_id:
+        context.update(
+            sub_receiving_accounts_web_service.page_context(db, auth.organization_id)
+        )
+    return templates.TemplateResponse(
+        request, "admin/settings/sub_receiving_accounts.html", context
+    )
+
+
+@router.post("/settings/payments/sub-receiving-accounts", response_class=HTMLResponse)
+async def admin_settings_sub_receiving_accounts_update(
+    request: Request,
+    db: Session = Depends(get_db),
+    auth: WebAuthContext = Depends(optional_web_auth),
+):
+    """Save Sub receiving account choices."""
+    form = getattr(request.state, "csrf_form", None)
+    if form is None or isinstance(form, str):
+        form = await request.form()
+    data = dict(form)
+
+    if auth and auth.organization_id:
+        errors = sub_receiving_accounts_web_service.save(
+            db,
+            auth.organization_id,
+            data,
+            changed_by_id=str(auth.user_id) if auth.user_id else None,
+        )
+        if errors:
+            context = _admin_base_context(request, auth, "Sub Receiving Accounts", db)
+            context.update(
+                sub_receiving_accounts_web_service.page_context(
+                    db, auth.organization_id
+                )
+            )
+            context["errors"] = errors
+            return templates.TemplateResponse(
+                request, "admin/settings/sub_receiving_accounts.html", context
+            )
+
+    return RedirectResponse(
+        url="/admin/settings/payments/sub-receiving-accounts?saved=1",
+        status_code=303,
     )
 
 

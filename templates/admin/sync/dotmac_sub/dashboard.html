@@ -1,5 +1,6 @@
 {% extends "admin/base_admin.html" %}
 {% from "components/macros.html" import status_badge, icon_svg, stats_card %}
+{% from "admin/sync/dotmac_sub/_held_payments.html" import held_payments_panel %}
 
 {% block page_title %}dotmac_sub Sync{% endblock %}
 {% block page_subtitle %}Sync subscribers, resellers, invoices, payments and credit notes from dotmac_sub{% endblock %}
@@ -57,6 +58,8 @@
             </div>
         </div>
     </div>
+
+    {{ held_payments_panel(held, "/admin/settings/payments/sub-receiving-accounts") }}
 
     <!-- Recent runs -->
     <div class="rounded-xl border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-800">

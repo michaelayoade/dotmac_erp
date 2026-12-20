@@ -611,6 +611,11 @@ class AdminSettingsWebService:
         self, db: Session, organization_id: uuid.UUID
     ) -> dict[str, Any]:
         """Get payments hub context with available providers."""
+        from app.services.dotmac_sub.receiving_accounts import (
+            read_bank_map,
+            read_cash_bank,
+        )
+
         # Check which payment providers are configured
         paystack_enabled = resolve_value(db, SettingDomain.payments, "paystack_enabled")
 
@@ -623,6 +628,17 @@ class AdminSettingsWebService:
                 "description": "Accept payments via Paystack (cards, bank transfers)",
                 "configured": bool(paystack_enabled),
                 "url": "/admin/settings/payments/paystack",
+                "icon": "credit-card",
+            },
+            {
+                "name": "Sub Receiving Accounts",
+                "slug": "sub-receiving-accounts",
+                "description": "Choose the bank account for each Dotmac Sub receiving account and for cash",
+                "configured": bool(
+                    read_bank_map(db, organization_id)
+                    or read_cash_bank(db, organization_id)
+                ),
+                "url": "/admin/settings/payments/sub-receiving-accounts",
                 "icon": "credit-card",
             },
             {
