@@ -283,3 +283,59 @@ legitimate FAILED write in `poll_transfer_status` must not be flagged.
 - **Unify the polling path's Paystack config with the API layer's.** Still a
   signature-verification decision, still not this change. ADR-0005 left it
   alone for the same reason.
+
+## Amendment 2026-12-20: the payout is recorded before it is sent
+
+This amendment replaces the parts of sections 6 and 8 that describe recovery
+after a failed send and the check button.
+
+- **Mark first.** `initiate_expense_transfer` sets INDETERMINATE with
+  `unresolved_since` and commits before the provider is called. No lock is held
+  during the call. The answer is applied to a freshly locked row; if a notice or
+  the reconciler settled the row meanwhile, only the transfer code is kept.
+- **Answers.** Success, pending, otp, processing and receipt leave the intent
+  PROCESSING. Settlement to COMPLETED happens only in
+  `process_successful_transfer`, on notice, poll or reconcile. An error is
+  followed by one look-up of the reference. Found: the found status is used. A
+  clear refusal plus a clear not-found is FAILED. Anything else is unknown and
+  stays INDETERMINATE. `is_transfer_not_found` is the one place that recognises
+  a not-found answer: HTTP 400 or 404 whose own message names a missing
+  transfer. A 404 without that wording is not a not-found answer.
+- **Closing an attempt the provider never received.** A clear not-found, no
+  transfer code and an unresolved age past
+  `paystack_transfer_not_found_after_minutes` (default 60, minimum 5) closes it
+  as FAILED with `not_received`.
+- **A spent poll budget is INDETERMINATE**, never FAILED.
+- **New references.** Before a new reference is made for a claim, every earlier
+  FAILED, EXPIRED or ABANDONED outbound attempt is looked up. Only a failed
+  status, or a clear not-found for an attempt that never received a transfer
+  code, lets a new reference through. A success is applied; one in flight is
+  returned; any other status is named in the 409 and logged at ERROR.
+- **Returned transfers** are final as REVERSED. The claim goes back to APPROVED
+  only when it was paid by that reference, the reimbursement and fee reversals
+  are posted as new journals, and the next payout uses its own posting keys.
+  A reversal that cannot post yet keeps the claim's journal id and blocks a new
+  payout until the hourly task has posted it.
+- **The check button** replaces reset. It asks the provider and applies the
+  answer; it changes nothing and refuses with 409 when the answer settles
+  nothing. `force` is accepted and has no effect.
+- A failed notice never touches the claim. A success on a claim already paid by
+  another reference leaves the claim alone, posts nothing and marks the intent
+  `needs_finance`.
+- **Sent payouts stay polled.** The hourly task also takes outbound PROCESSING
+  payouts whose fast poll budget is spent, and its age measure counts them from
+  creation.
+- **Amounts.** A settlement whose amount or currency differs from the claim, or
+  from what the provider reports, is recorded as COMPLETED and marked
+  `needs_finance`; the claim is not marked paid and nothing is posted. The same
+  mark is set when the claim is still not paid by that reference after the paid
+  step. A new payout for an approved claim re-opens a completed paid step.
+- **Reversals** use the journal recorded on the payout, with that journal's own
+  lines and creator. A journal that is already reversed counts as reversed. A
+  transfer that did not pay the claim still has its fee reversed. A reversal that
+  cannot post is marked `reversal_needs_finance` and logged at ERROR.
+- **Finance sees it.** A payout marked for Finance shows a "Needs Finance" badge
+  on the reimbursement page, and the holders of the reimbursement permission are
+  notified once per payout.
+- **Fees.** The fee is read from the provider fields `fee` and `fees` only. A fee
+  sent under any other name is not recorded.

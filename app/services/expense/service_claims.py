@@ -25,6 +25,7 @@ from app.models.expense import (
 from app.models.finance.audit.audit_log import AuditAction
 from app.services.audit_dispatcher import fire_audit_event
 from app.services.common import PaginatedResult, PaginationParams, ValidationError
+from app.services.common.db_clash import is_db_clash
 from app.services.expense.service_common import (
     ApproverAuthorityError,
     ExpenseCategoryNotFoundError,
@@ -1549,6 +1550,47 @@ class ExpenseClaimMixin(ExpenseServiceBase):
             )
         return None
 
+    def reopen_after_return(
+        self,
+        org_id: UUID,
+        claim: ExpenseClaim,
+        *,
+        actor_id: UUID | None = None,
+    ) -> ExpenseClaim:
+        """Put a paid claim back to APPROVED after its payout was returned.
+
+        The one way back from PAID. Clears the paid fields, stamps the status
+        change, writes an audit event, and marks the MARK_PAID action FAILED so
+        that paying the claim again records the new payment.
+        """
+        if claim.status != ExpenseClaimStatus.PAID:
+            return claim
+        old_status = claim.status.value
+        claim.status = ExpenseClaimStatus.APPROVED
+        claim.amount_paid = Decimal("0")
+        claim.paid_on = None
+        claim.paid_at = None
+        claim.payment_reference = None
+        self._stamp_status_change(claim, actor_id)
+        self.db.flush()
+        fire_audit_event(
+            db=self.db,
+            organization_id=org_id,
+            table_schema="expense",
+            table_name="expense_claim",
+            record_id=str(claim.claim_id),
+            action=AuditAction.UPDATE,
+            old_values={"status": old_status},
+            new_values={"status": ExpenseClaimStatus.APPROVED.value},
+        )
+        self._set_action_status(
+            org_id,
+            claim.claim_id,
+            ExpenseClaimActionType.MARK_PAID,
+            ExpenseClaimActionStatus.FAILED,
+        )
+        return claim
+
     def withdraw_approval(
         self,
         org_id: UUID,
@@ -1561,6 +1603,9 @@ class ExpenseClaimMixin(ExpenseServiceBase):
     ) -> ExpenseClaim:
         """Withdraw approval from an approved claim that has no financial activity."""
         claim = self.get_claim(org_id, claim_id)
+        # Lock the claim row alone and read it fresh before any check, so a
+        # payout that is starting or settling is seen rather than raced.
+        self.db.refresh(claim, with_for_update={"of": ExpenseClaim})
         if claim.status == ExpenseClaimStatus.APPROVAL_WITHDRAWN:
             return claim
 
@@ -1780,6 +1825,11 @@ class ExpenseClaimMixin(ExpenseServiceBase):
                 f"net_payable_amount is {payable}"
             )
 
+        # The claim is locked and APPROVED here, so a paid step left COMPLETED
+        # by an earlier payment that was returned is open again.
+        self._reopen_completed_action(
+            org_id, claim_id, ExpenseClaimActionType.MARK_PAID
+        )
         if not self._begin_action(org_id, claim_id, ExpenseClaimActionType.MARK_PAID):
             return claim
         try:
@@ -1795,7 +1845,7 @@ class ExpenseClaimMixin(ExpenseServiceBase):
                         Employee.organization_id == org_id,
                         Employee.employee_id == claim.approver_id,
                     )
-                    .with_for_update()
+                    .with_for_update(key_share=True)
                 )
             payment_event_at = paid_at or datetime.now(UTC)
             if not skip_budget_check:
@@ -1838,7 +1888,11 @@ class ExpenseClaimMixin(ExpenseServiceBase):
                 ExpenseClaimActionStatus.COMPLETED,
             )
             return claim
-        except Exception:
+        except Exception as exc:
+            if is_db_clash(exc):
+                # The whole unit of work is undone and tried again; nothing
+                # is written on a transaction the database has stopped.
+                raise
             self._set_action_status(
                 org_id,
                 claim_id,

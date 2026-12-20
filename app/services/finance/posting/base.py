@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.models.finance.gl.journal_entry import JournalEntry, JournalStatus
 from app.services.common import coerce_uuid
+from app.services.common.db_clash import is_db_clash
 from app.services.finance.gl.journal import JournalInput, JournalService
 from app.services.finance.gl.ledger_posting import LedgerPostingService, PostingRequest
 
@@ -185,6 +186,8 @@ class BasePostingAdapter:
                 ),
             )
         except Exception as exc:
+            if is_db_clash(exc):
+                raise
             BasePostingAdapter._revert_unposted_journal(db, journal_entry_id, str(exc))
             return PostingResult(
                 success=False,

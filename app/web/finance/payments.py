@@ -143,15 +143,16 @@ def reimburse_expense_reset_intent(
     db: Session = Depends(get_db_for_org),
 ):
     """
-    Reset the latest failed/abandoned/expired reimbursement intent for retry.
+    Check the claim's payout with the provider and apply its answer.
     """
     claim_id = coerce_uuid(expense_claim_id)
     svc = PaymentService(db, coerce_uuid(auth.organization_id))
     try:
-        svc.reset_expense_payment_intent(
+        result = svc.reset_expense_payment_intent(
             expense_claim_id=claim_id,
             reason=(reason or None),
             force=force,
+            paystack_config=svc.resolve_transfer_polling_config(),
         )
     except HTTPException as exc:
         return RedirectResponse(
@@ -159,6 +160,7 @@ def reimburse_expense_reset_intent(
             status_code=303,
         )
     except Exception:
+        db.rollback()
         logger.exception(
             "Failed to reset expense reimbursement intent %s", expense_claim_id
         )
@@ -168,7 +170,7 @@ def reimburse_expense_reset_intent(
         )
 
     return RedirectResponse(
-        f"/finance/payments/reimburse/{expense_claim_id}?success=Payment+intent+reset+for+retry",
+        f"/finance/payments/reimburse/{expense_claim_id}?success={quote_plus(result.message)}",
         status_code=303,
     )
 

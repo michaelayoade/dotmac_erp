@@ -90,14 +90,30 @@ def _fill(model, **given):
     return model(**values)
 
 
+class Died(BaseException):
+    """The process went away after the provider accepted the transfer."""
+
+
 class FakeProvider:
-    """Counts transfers; the answer to a transfer is chosen per test."""
+    """Counts transfers; the answer to a transfer is chosen per test.
+
+    It remembers every transfer it accepted, so a later look-up by reference
+    finds it, and answers "not found" for a reference it never saw.
+    """
 
     def __init__(self) -> None:
         self.lock = threading.Lock()
         self.transfer_calls: list[str] = []
+        self.verify_calls: list[str] = []
+        self.sent: dict[str, SimpleNamespace] = {}
         self.answer = "pending"
         self.delay = 0.4
+        self.die_after_send = False
+        self.empty_code = False
+        self.refuse_with: str | None = None
+        self.verify_raises: set[str] = set()
+        self.hold: threading.Event | None = None
+        self.started = threading.Event()
 
     def client(self, _config: Any) -> Any:
         provider = self
@@ -116,18 +132,53 @@ class FakeProvider:
                 return SimpleNamespace(recipient_code=f"RCP_{uuid.uuid4().hex[:8]}")
 
             def initiate_transfer(self, **kw: Any) -> Any:
+                from app.services.finance.payments.paystack_client import (
+                    PaystackError,
+                )
+
                 with provider.lock:
                     provider.transfer_calls.append(kw["reference"])
                     answer = provider.answer
+                    refuse = provider.refuse_with
+                provider.started.set()
+                if provider.hold is not None:
+                    provider.hold.wait(timeout=20)
                 time.sleep(provider.delay)  # keep the other request waiting
-                return SimpleNamespace(
-                    transfer_code=f"TRF_{uuid.uuid4().hex[:8]}",
+                if refuse:
+                    raise PaystackError(refuse, status_code=400)
+                record = SimpleNamespace(
+                    transfer_code=(
+                        "" if provider.empty_code else f"TRF_{uuid.uuid4().hex[:8]}"
+                    ),
                     status=answer,
+                    reference=kw["reference"],
                     amount=kw["amount"],
                     currency=kw["currency"],
+                    recipient_code="RCP_x",
                     reason=None,
                     fee=None,
+                    completed_at=None,
                 )
+                with provider.lock:
+                    provider.sent[kw["reference"]] = record
+                if provider.die_after_send:
+                    raise Died()
+                return record
+
+            def verify_transfer(self, reference: str) -> Any:
+                from app.services.finance.payments.paystack_client import (
+                    PaystackError,
+                )
+
+                with provider.lock:
+                    provider.verify_calls.append(reference)
+                    record = provider.sent.get(reference)
+                    broken = reference in provider.verify_raises
+                if broken:
+                    raise RuntimeError("provider exploded")
+                if record is None:
+                    raise PaystackError("Transfer not found", status_code=404)
+                return record
 
         return Client()
 
@@ -153,7 +204,17 @@ class Gate:
 
 @pytest.fixture
 def world(engine, monkeypatch):
-    sessions = sessionmaker(bind=engine)
+    yield from _build_world(engine, monkeypatch, real_settlement=False)
+
+
+@pytest.fixture
+def real_world(engine, monkeypatch):
+    yield from _build_world(engine, monkeypatch, real_settlement=True)
+
+
+def _build_world(engine, monkeypatch, *, real_settlement: bool):
+    # Application sessions: autoflush off, expire on commit.
+    sessions = sessionmaker(bind=engine, autoflush=False, expire_on_commit=True)
     org_id = uuid.uuid4()
     source_claim_id = f"sub-claim-{uuid.uuid4().hex[:8]}"
     with sessions() as setup:
@@ -221,7 +282,7 @@ def world(engine, monkeypatch):
         lambda _self, _org, _email: SimpleNamespace(person_id=None),
     )
 
-    def settle(self, intent, completed_at, gateway_response, fee_kobo=None):
+    def settle(self, intent, completed_at, gateway_response, fee_kobo=None, **_extra):
         # Same lock order as the real method: claim row, then the intent.
         self.db.execute(
             select(ExpenseClaim.claim_id)
@@ -239,7 +300,8 @@ def world(engine, monkeypatch):
         claim.status = ExpenseClaimStatus.PAID
         self.db.flush()
 
-    monkeypatch.setattr(PaymentService, "process_successful_transfer", settle)
+    if not real_settlement:
+        monkeypatch.setattr(PaymentService, "process_successful_transfer", settle)
 
     try:
         yield SimpleNamespace(
@@ -274,7 +336,9 @@ def _run_together(world, jobs: list[Callable[[Session], Any]]) -> list[Any]:
         pass
 
     event.listen(GatedSession, "do_orm_execute", gate.hook)
-    factory = sessionmaker(bind=world.engine, class_=GatedSession)
+    factory = sessionmaker(
+        bind=world.engine, class_=GatedSession, autoflush=False, expire_on_commit=True
+    )
     results: list[Any] = [None] * len(jobs)
 
     def worker(index: int, job: Callable[[Session], Any]) -> None:
@@ -369,14 +433,9 @@ def test_same_command_id_twice_starts_one_transfer(world, answer):
     assert answered, results
     assert len({r.payment_intent_id for r in answered}) == 1
     assert len(_intents(world)) == 1
-    final = _intents(world)[0].status
-    assert final == (
-        PaymentIntentStatus.COMPLETED
-        if answer == "success"
-        else PaymentIntentStatus.PROCESSING
-    )
+    assert _intents(world)[0].status == PaymentIntentStatus.PROCESSING
     for response in answered:
-        assert response.payment_status in {"processing", "completed"}
+        assert response.payment_status in {"processing", "indeterminate"}
 
 
 @pytest.mark.parametrize("answer", ["pending", "success"])
@@ -399,11 +458,19 @@ def test_two_finance_page_pairs_start_one_transfer(world, answer):
     assert len(_intents(world)) == 1
 
 
-def test_repeated_command_id_after_completion_returns_first_state(world):
+def test_repeated_command_id_after_a_notice_returns_first_state(world):
     world.provider.answer = "success"
     command = uuid.uuid4()
     first = _run_together(world, [_sub_call(world, command)])[0]
-    assert first.payment_status == "completed"
+    assert first.payment_status == "processing"
+    with world.sessions() as db:
+        db.execute(text("SET LOCAL app.bypass_rls = 'true'"))
+        db.execute(
+            sa.update(PaymentIntent)
+            .where(PaymentIntent.organization_id == world.org_id)
+            .values(status=PaymentIntentStatus.COMPLETED)
+        )
+        db.commit()
     again = _run_together(world, [_sub_call(world, command)])[0]
     assert not isinstance(again, BaseException), repr(again)
     assert again.payment_intent_id == first.payment_intent_id
@@ -464,20 +531,26 @@ def test_a_sent_intent_past_its_expiry_is_never_expired_into_a_second_payout(wor
     assert intents[0].status == PaymentIntentStatus.PROCESSING
 
 
-def test_immediate_success_is_recorded_by_the_real_settlement(world, monkeypatch):
+def test_a_success_answer_is_settled_by_the_notice_path(real_world):
     """The Sub route with the real settlement and the real mark-as-paid."""
-    monkeypatch.setattr(PaymentService, "process_successful_transfer", _REAL_SETTLE)
+    world = real_world
     world.provider.answer = "success"
     command = uuid.uuid4()
     first = _run_together(world, [_sub_call(world, command)])[0]
     assert not isinstance(first, BaseException), repr(first)
-    assert first.payment_status == "completed"
-    assert first.claim_status == "paid"
-    assert len(world.provider.transfer_calls) == 1
+    assert first.payment_status == "processing"
+    assert first.claim_status == "approved"
+    intent_id = first.payment_intent_id
+
+    def notice(db: Session) -> Any:
+        svc = PaymentService(db, world.org_id)
+        svc.process_successful_transfer(
+            svc.get_intent_by_id(intent_id), datetime.now(UTC), {"event": "notice"}
+        )
+
+    assert not isinstance(_run_together(world, [notice])[0], BaseException)
     intents = _intents(world)
     assert [i.status for i in intents] == [PaymentIntentStatus.COMPLETED]
-    assert intents[0].transfer_code
-
     again = _run_together(world, [_sub_call(world, command)])[0]
     assert not isinstance(again, BaseException), repr(again)
     assert again.payment_intent_id == first.payment_intent_id

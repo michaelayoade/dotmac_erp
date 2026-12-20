@@ -168,6 +168,7 @@ class PaymentWebService:
             PaymentIntentStatus,
         )
         from app.models.people.hr.employee import Employee
+        from app.services.finance.payments.payment_service import PaymentService
 
         expense_claim = db.get(ExpenseClaim, coerce_uuid(expense_claim_id))
         if not expense_claim or expense_claim.organization_id != organization_id:
@@ -208,6 +209,14 @@ class PaymentWebService:
             .order_by(PaymentIntent.created_at.desc())
             .limit(1)
         )
+
+        all_intents = db.scalars(
+            select(PaymentIntent).where(
+                PaymentIntent.organization_id == organization_id,
+                PaymentIntent.source_type == "EXPENSE_CLAIM",
+                PaymentIntent.source_id == expense_claim.claim_id,
+            )
+        ).all()
 
         # Every member here asserts the money did NOT move, which is what makes
         # a retry safe. INDETERMINATE asserts nothing and is deliberately
@@ -253,6 +262,23 @@ class PaymentWebService:
         can_reset_intent = (
             latest_intent is not None and latest_intent.status in resettable_statuses
         )
+        # A payout that was sent (or completed) can be checked with the provider.
+        can_check_transfer = latest_intent is not None and (
+            latest_intent.status
+            in (PaymentIntentStatus.INDETERMINATE, PaymentIntentStatus.PROCESSING)
+            or (
+                latest_intent.status == PaymentIntentStatus.COMPLETED
+                and expense_claim.status == ExpenseClaimStatus.PAID
+            )
+            or (
+                latest_intent.status == PaymentIntentStatus.REVERSED
+                and bool(
+                    (latest_intent.gateway_response or {}).get(
+                        "reversal_posting_pending"
+                    )
+                )
+            )
+        )
         latest_intent_status = latest_intent.status.value if latest_intent else None
         latest_intent_error = None
         if latest_intent and isinstance(latest_intent.gateway_response, dict):
@@ -281,6 +307,11 @@ class PaymentWebService:
                 else None,
                 "can_retry_transfer": can_retry_transfer,
                 "can_reset_intent": can_reset_intent,
+                "can_check_transfer": can_check_transfer,
+                "needs_finance": any(
+                    PaymentService.intent_problem_open(row, expense_claim)
+                    for row in all_intents
+                ),
                 "latest_intent_status": latest_intent_status,
                 "latest_intent_error": latest_intent_error,
                 "latest_intent_id": str(latest_intent.intent_id)

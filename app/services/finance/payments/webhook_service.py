@@ -22,8 +22,16 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.models.finance.payments.payment_intent import PaymentDirection, PaymentIntent
 from app.models.finance.payments.payment_webhook import PaymentWebhook, WebhookStatus
-from app.services.finance.payments.payment_service import PaymentService
-from app.services.finance.payments.paystack_client import PaystackClient, PaystackConfig
+from app.services.common.db_clash import is_db_clash
+from app.services.finance.payments.payment_service import (
+    OUTBOUND_AMOUNT_TOLERANCE_KOBO,
+    PaymentService,
+)
+from app.services.finance.payments.paystack_client import (
+    PaystackClient,
+    PaystackConfig,
+    extract_transfer_fee,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -169,6 +177,11 @@ class WebhookService:
             webhook.processed_at = datetime.now(UTC)
 
         except Exception as e:
+            if is_db_clash(e):
+                # Nothing is stored as processed or failed: the work is undone
+                # and the provider delivers the notice again.
+                self.db.rollback()
+                raise
             logger.exception(f"Webhook processing error: {e}")
             webhook.status = WebhookStatus.FAILED
             webhook.error_message = str(e)[:1000]  # Truncate long errors
@@ -238,7 +251,7 @@ class WebhookService:
         # adjustments, and the money has already left the account.  Rejecting
         # the webhook just creates a stuck intent.
         is_outbound = intent.direction == PaymentDirection.OUTBOUND
-        max_tolerance_kobo = 5 if is_outbound else 1
+        max_tolerance_kobo = OUTBOUND_AMOUNT_TOLERANCE_KOBO if is_outbound else 1
         amount_diff = abs(paystack_amount_kobo - expected_amount_kobo)
 
         if amount_diff > max_tolerance_kobo:
@@ -372,14 +385,16 @@ class WebhookService:
         else:
             completed_at = datetime.now(UTC)
 
-        # Extract fee from webhook payload (Paystack uses 'fee' or 'fees')
-        fee_kobo = data.get("fee") or data.get("fees")
+        # Extract fee from webhook payload (field names live in one place)
+        fee_kobo = extract_transfer_fee(data)
 
         payment_svc.process_successful_transfer(
             intent=intent,
             completed_at=completed_at,
             gateway_response=data,
             fee_kobo=fee_kobo,
+            provider_amount_kobo=data.get("amount"),
+            provider_currency=data.get("currency"),
         )
 
         logger.info(

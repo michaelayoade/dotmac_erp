@@ -52,6 +52,7 @@ def _claim(org: uuid.UUID) -> Any:
         status=ExpenseClaimStatus.APPROVED,
         net_payable_amount=Decimal("100"),
         currency_code="NGN",
+        reimbursement_journal_id=None,
     )
 
 

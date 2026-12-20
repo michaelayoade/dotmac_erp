@@ -25,7 +25,7 @@ def main() -> None:
     parser.add_argument(
         "--force",
         action="store_true",
-        help="Allow resetting active intents",
+        help="Accepted for compatibility; no effect",
     )
     parser.add_argument(
         "--dry-run",
@@ -52,11 +52,13 @@ def main() -> None:
             raise SystemExit(f"Claim {claim_id} not found")
 
         svc = PaymentService(db, claim.organization_id)
-        intent = svc.reset_expense_payment_intent(
+        result = svc.reset_expense_payment_intent(
             expense_claim_id=claim_id,
             reason=args.reason,
             force=args.force,
+            paystack_config=svc.resolve_transfer_polling_config(),
         )
+        intent = result.intent
 
         if args.dry_run:
             db.rollback()

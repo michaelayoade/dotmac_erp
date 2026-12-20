@@ -30,6 +30,7 @@ from app.models.finance.gl.journal_entry_line import JournalEntryLine
 from app.models.finance.gl.posted_ledger_line import PostedLedgerLine
 from app.models.finance.gl.posting_batch import BatchStatus, PostingBatch
 from app.services.common import coerce_uuid
+from app.services.common.db_clash import is_db_clash
 from app.services.finance.gl.period_guard import PeriodGuardService
 from app.services.finance.platform.outbox_publisher import OutboxPublisher
 from app.services.finance.posting.residue import sum_at_persisted_scale
@@ -430,7 +431,9 @@ class LedgerPostingService(ListResponseMixin):
                     "source_module": request.source_module,
                 },
             )
-        except Exception:
+        except Exception as hook_error:
+            if is_db_clash(hook_error):
+                raise
             logger.exception(
                 "Failed to emit gl.journal.posted hook for journal %s", journal_id
             )

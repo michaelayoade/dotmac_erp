@@ -7,8 +7,10 @@ posting them to the general ledger for AP processing.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from dataclasses import dataclass
+from typing import Any
 from datetime import date
 from decimal import Decimal
 from uuid import UUID
@@ -1146,6 +1148,45 @@ class ExpensePostingAdapter:
         return supplier
 
     @staticmethod
+    def reimbursement_key(
+        db: Session,
+        organization_id: UUID,
+        claim_id: UUID,
+        payment_reference: str | None,
+    ) -> str:
+        """Posting key for a claim's reimbursement journal.
+
+        While the claim has no returned payout the original per-claim key is
+        used. Once a payout of the claim has been returned, the next payout
+        needs its own key, or its posting would replay the first one.
+        """
+        from app.models.finance.payments.payment_intent import (
+            PaymentDirection,
+            PaymentIntent,
+            PaymentIntentStatus,
+        )
+
+        base = f"{organization_id}:EXP:REIMB:{claim_id}"
+        returned = db.scalar(
+            select(PaymentIntent.intent_id)
+            .where(
+                PaymentIntent.organization_id == organization_id,
+                PaymentIntent.direction == PaymentDirection.OUTBOUND,
+                PaymentIntent.source_type == "EXPENSE_CLAIM",
+                PaymentIntent.source_id == claim_id,
+                PaymentIntent.status == PaymentIntentStatus.REVERSED,
+            )
+            .limit(1)
+        )
+        if returned is None or not payment_reference:
+            return f"{base}:post:v1"
+        key = f"{base}:{payment_reference}:post:v1"
+        if len(key) > 190:
+            digest = hashlib.sha256(payment_reference.encode()).hexdigest()[:32]
+            key = f"{base}:{digest}:post:v1"
+        return key
+
+    @staticmethod
     def post_expense_reimbursement(
         db: Session,
         organization_id: UUID,
@@ -1319,7 +1360,7 @@ class ExpensePostingAdapter:
         db: Session,
         organization_id: UUID,
         posting_date: date,
-        posted_by_user_id: UUID,
+        posted_by_user_id: UUID | None,
         *,
         fee_amount: Decimal,
         bank_account_id: UUID,
@@ -1446,15 +1487,62 @@ class ExpensePostingAdapter:
         )
 
     @staticmethod
+    def _already_reversed(original_journal: Any) -> ExpensePostingResult | None:
+        """A journal that is already reversed counts as reversed, once."""
+        from app.models.finance.gl.journal_entry import JournalStatus
+
+        if (
+            original_journal.status == JournalStatus.POSTED
+            and original_journal.reversal_journal_id is not None
+        ):
+            # A reversal was prepared by hand and is not posted. Posting
+            # another would reverse the journal twice once it is posted.
+            return ExpensePostingResult(
+                success=False,
+                message="A reversal of this journal is already prepared",
+            )
+        if original_journal.status != JournalStatus.REVERSED:
+            return None
+        return ExpensePostingResult(
+            success=True,
+            journal_entry_id=(
+                original_journal.reversal_journal_id
+                or original_journal.journal_entry_id
+            ),
+            message="Original journal already reversed",
+        )
+
+    @staticmethod
+    def _mirror_line_values(original_journal: Any) -> list[dict[str, Any]]:
+        """The original journal's own lines with debit and credit swapped."""
+        return [
+            {
+                "account_id": line.account_id,
+                "debit_amount": line.credit_amount,
+                "credit_amount": line.debit_amount,
+                "debit_amount_functional": line.credit_amount_functional,
+                "credit_amount_functional": line.debit_amount_functional,
+                "currency_code": line.currency_code,
+                "exchange_rate": line.exchange_rate,
+                "business_unit_id": line.business_unit_id,
+                "cost_center_id": line.cost_center_id,
+                "project_id": line.project_id,
+                "segment_id": line.segment_id,
+            }
+            for line in sorted(original_journal.lines, key=lambda x: x.line_number)
+            if line.debit_amount or line.credit_amount
+        ]
+
+    @staticmethod
     def post_expense_reimbursement_reversal(
         db: Session,
         organization_id: UUID,
         claim_id: UUID,
         original_journal_id: UUID,
         posting_date: date,
-        posted_by_user_id: UUID,
+        posted_by_user_id: UUID | None,
         *,
-        bank_account_id: UUID,
+        bank_account_id: UUID | None = None,
         reason: str | None = None,
         correlation_id: str | None = None,
     ) -> ExpensePostingResult:
@@ -1481,13 +1569,11 @@ class ExpensePostingAdapter:
         Returns:
             ExpensePostingResult with reversal journal entry details
         """
-        from app.models.finance.banking.bank_account import BankAccount
-        from app.models.finance.gl.journal_entry import JournalEntry
+        from app.models.finance.gl.journal_entry import JournalEntry, JournalStatus
 
         org_id = coerce_uuid(organization_id)
         c_id = coerce_uuid(claim_id)
-        user_id = coerce_uuid(posted_by_user_id)
-        bank_id = coerce_uuid(bank_account_id)
+        user_id = coerce_uuid(posted_by_user_id) if posted_by_user_id else None
         orig_journal_id = coerce_uuid(original_journal_id)
 
         # Load expense claim
@@ -1497,68 +1583,30 @@ class ExpensePostingAdapter:
                 success=False, message="Expense claim not found"
             )
 
-        # Get original journal to get the amount
         original_journal = db.get(JournalEntry, orig_journal_id)
-        if not original_journal:
+        if not original_journal or original_journal.organization_id != org_id:
             return ExpensePostingResult(
                 success=False, message="Original journal not found"
             )
-
-        # Get the reimbursement amount from original journal
-        reversal_amount = sum(
-            (
-                line.debit_amount
-                for line in original_journal.lines
-                if line.debit_amount > 0
-            ),
-            Decimal("0"),
-        )
-
-        if reversal_amount <= Decimal("0"):
-            return ExpensePostingResult(success=False, message="No amount to reverse")
-
-        # Get bank account and its GL account
-        bank_account = db.get(BankAccount, bank_id)
-        if not bank_account or not bank_account.gl_account_id:
+        already = ExpensePostingAdapter._already_reversed(original_journal)
+        if already is not None:
+            return already
+        if original_journal.status != JournalStatus.POSTED:
             return ExpensePostingResult(
-                success=False, message="Bank account not found or has no GL account"
+                success=False, message="Original journal is not posted"
             )
-        resolved_currency_code = (
-            claim.currency_code
-            or bank_account.currency_code
-            or (org_context_service.get_functional_currency(db, org_id))
-        )
-
-        # Get employee payable account
-        payable_account_id = ExpensePostingAdapter._get_employee_payable_account(
-            db, org_id
-        )
-        if not payable_account_id:
-            return ExpensePostingResult(
-                success=False, message="Employee payable account not configured"
-            )
-
-        # Build reversal journal lines (opposite of original)
+        user_id = user_id or original_journal.created_by_user_id
         journal_lines = [
-            # Debit: Bank Account (restore cash)
-            JournalLineInput(
-                account_id=bank_account.gl_account_id,
-                debit_amount=reversal_amount,
-                credit_amount=Decimal("0"),
-                debit_amount_functional=reversal_amount,
-                credit_amount_functional=Decimal("0"),
-                description=f"Reversal: {claim.claim_number}",
-            ),
-            # Credit: Employee Payable (restore liability)
-            JournalLineInput(
-                account_id=payable_account_id,
-                debit_amount=Decimal("0"),
-                credit_amount=reversal_amount,
-                debit_amount_functional=Decimal("0"),
-                credit_amount_functional=reversal_amount,
-                description=f"Reversal: {claim.claim_number}",
-            ),
+            JournalLineInput(description=f"Reversal: {claim.claim_number}", **values)
+            for values in ExpensePostingAdapter._mirror_line_values(original_journal)
         ]
+        if not journal_lines:
+            return ExpensePostingResult(success=False, message="No amount to reverse")
+        resolved_currency_code = (
+            original_journal.currency_code
+            or claim.currency_code
+            or org_context_service.get_functional_currency(db, org_id)
+        )
 
         # Create reversal journal entry
         journal_input = JournalInput(
@@ -1577,7 +1625,7 @@ class ExpensePostingAdapter:
             correlation_id=correlation_id,
         )
 
-        idempotency_key = f"{org_id}:EXP:REIMB:{c_id}:reversal:v1"
+        idempotency_key = f"{org_id}:EXP:REIMB:{c_id}:{orig_journal_id}:reversal:v1"
 
         journal, posting_result = BasePostingAdapter.create_approve_and_post_journal(
             db,
@@ -1614,10 +1662,10 @@ class ExpensePostingAdapter:
         organization_id: UUID,
         original_journal_id: UUID,
         posting_date: date,
-        posted_by_user_id: UUID,
+        posted_by_user_id: UUID | None,
         *,
         fee_amount: Decimal,
-        bank_account_id: UUID,
+        bank_account_id: UUID | None = None,
         reference: str,
         correlation_id: str | None = None,
     ) -> ExpensePostingResult:
@@ -1644,61 +1692,38 @@ class ExpensePostingAdapter:
         Returns:
             ExpensePostingResult with reversal journal entry details
         """
-        from app.models.domain_settings import SettingDomain
-        from app.models.finance.banking.bank_account import BankAccount
-        from app.services.settings_spec import resolve_value
+        from app.models.finance.gl.journal_entry import JournalEntry, JournalStatus
 
         org_id = coerce_uuid(organization_id)
-        user_id = coerce_uuid(posted_by_user_id)
-        bank_id = coerce_uuid(bank_account_id)
+        user_id = coerce_uuid(posted_by_user_id) if posted_by_user_id else None
 
         if fee_amount <= Decimal("0"):
             return ExpensePostingResult(
                 success=False, message="No fee amount to reverse"
             )
 
-        # Get bank account and its GL account
-        bank_account = db.get(BankAccount, bank_id)
-        if not bank_account or not bank_account.gl_account_id:
+        original_journal = db.get(JournalEntry, coerce_uuid(original_journal_id))
+        if not original_journal or original_journal.organization_id != org_id:
             return ExpensePostingResult(
-                success=False, message="Bank account not found or has no GL account"
+                success=False, message="Original journal not found"
             )
-        resolved_currency_code = bank_account.currency_code or (
+        already = ExpensePostingAdapter._already_reversed(original_journal)
+        if already is not None:
+            return already
+        if original_journal.status != JournalStatus.POSTED:
+            return ExpensePostingResult(
+                success=False, message="Original journal is not posted"
+            )
+        user_id = user_id or original_journal.created_by_user_id
+        journal_lines = [
+            JournalLineInput(description=f"Fee reversal: {reference}", **values)
+            for values in ExpensePostingAdapter._mirror_line_values(original_journal)
+        ]
+        if not journal_lines:
+            return ExpensePostingResult(success=False, message="No fee to reverse")
+        resolved_currency_code = original_journal.currency_code or (
             org_context_service.get_functional_currency(db, org_id)
         )
-
-        # Get fee expense account from settings
-        fee_account_id = resolve_value(
-            db, SettingDomain.payments, "paystack_transfer_fee_account_id"
-        )
-        if not fee_account_id:
-            return ExpensePostingResult(
-                success=False, message="Fee expense account not configured"
-            )
-
-        fee_account_uuid = coerce_uuid(fee_account_id)
-
-        # Build reversal journal lines (opposite of original)
-        journal_lines = [
-            # Debit: Bank Account (restore fee)
-            JournalLineInput(
-                account_id=bank_account.gl_account_id,
-                debit_amount=fee_amount,
-                credit_amount=Decimal("0"),
-                debit_amount_functional=fee_amount,
-                credit_amount_functional=Decimal("0"),
-                description=f"Fee reversal: {reference}",
-            ),
-            # Credit: Bank Charges Expense (reverse expense)
-            JournalLineInput(
-                account_id=fee_account_uuid,
-                debit_amount=Decimal("0"),
-                credit_amount=fee_amount,
-                debit_amount_functional=Decimal("0"),
-                credit_amount_functional=fee_amount,
-                description=f"Fee reversal: {reference}",
-            ),
-        ]
 
         # Create reversal journal entry
         journal_input = JournalInput(
