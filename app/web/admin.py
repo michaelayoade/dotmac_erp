@@ -9,6 +9,7 @@ from typing import Any
 from urllib.parse import urlencode
 from uuid import UUID
 
+from starlette.concurrency import run_in_threadpool
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 from sqlalchemy.orm import Session
@@ -1903,7 +1904,7 @@ async def admin_settings_paystack_update(
 
 
 @router.get("/settings/payments/sub-receiving-accounts", response_class=HTMLResponse)
-def admin_settings_sub_receiving_accounts(
+async def admin_settings_sub_receiving_accounts(
     request: Request,
     db: Session = Depends(get_db),
     auth: WebAuthContext = Depends(optional_web_auth),
@@ -1912,7 +1913,11 @@ def admin_settings_sub_receiving_accounts(
     context = _admin_base_context(request, auth, "Sub Receiving Accounts", db)
     if auth and auth.organization_id:
         context.update(
-            sub_receiving_accounts_web_service.page_context(db, auth.organization_id)
+            await run_in_threadpool(
+                sub_receiving_accounts_web_service.page_context,
+                db,
+                auth.organization_id,
+            )
         )
     return templates.TemplateResponse(
         request, "admin/settings/sub_receiving_accounts.html", context
@@ -1932,19 +1937,25 @@ async def admin_settings_sub_receiving_accounts_update(
     data = dict(form)
 
     if auth and auth.organization_id:
-        errors = sub_receiving_accounts_web_service.save(
-            db,
-            auth.organization_id,
-            data,
-            changed_by_id=str(auth.user_id) if auth.user_id else None,
-        )
-        if errors:
-            context = _admin_base_context(request, auth, "Sub Receiving Accounts", db)
-            context.update(
-                sub_receiving_accounts_web_service.page_context(
-                    db, auth.organization_id
-                )
+        # The service does blocking work (database, one short call to Sub), so
+        # it runs off the event loop.
+        def _save_and_refill():
+            errors, listing = sub_receiving_accounts_web_service.save(
+                db,
+                auth.organization_id,
+                data,
+                changed_by_id=str(auth.user_id) if auth.user_id else None,
             )
+            if not errors:
+                return errors, None
+            return errors, sub_receiving_accounts_web_service.page_context(
+                db, auth.organization_id, listing=listing, posted=data
+            )
+
+        errors, refill = await run_in_threadpool(_save_and_refill)
+        if errors and refill is not None:
+            context = _admin_base_context(request, auth, "Sub Receiving Accounts", db)
+            context.update(refill)
             context["errors"] = errors
             return templates.TemplateResponse(
                 request, "admin/settings/sub_receiving_accounts.html", context

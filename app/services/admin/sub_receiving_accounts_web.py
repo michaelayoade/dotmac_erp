@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 ROW_FIELD_PREFIX = "receiving__"
 CASH_FIELD = "cash_bank_account_id"
+ORIGINAL_FIELD_PREFIX = "was__"
+CASH_ORIGINAL_FIELD = "was_cash_bank_account_id"
 PAGE_PATH = "/admin/settings/payments/sub-receiving-accounts"
 
 _STATUS_TEXT = {
@@ -88,12 +90,48 @@ def eligible_bank_options(
     ]
 
 
+def _short_id(account_id: str) -> str:
+    return account_id[:8]
+
+
 class SubReceivingAccountsWebService:
-    def page_context(self, db: Session, organization_id: uuid.UUID) -> dict[str, Any]:
-        listing = load_sub_accounts(db, organization_id)
+    def page_context(
+        self,
+        db: Session,
+        organization_id: uuid.UUID,
+        *,
+        listing: SubAccountsListing | None = None,
+        posted: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """The page's data. ``listing`` reuses an earlier read of Sub (a refused
+        save shows the page again without calling Sub twice); ``posted`` refills
+        the choices a person had made, so a refusal loses nothing."""
+        if listing is None:
+            listing = load_sub_accounts(db, organization_id)
         saved = read_bank_map(db, organization_id)
         options = eligible_bank_options(db, organization_id)
         option_ids = {option["id"] for option in options}
+        held = latest_held_payments(db, organization_id)
+        held_names = {
+            row.receiving_account_id: row.receiving_account
+            for row in held.rows
+            if row.receiving_account_id
+        }
+        cash_saved = read_cash_bank(db, organization_id) or ""
+
+        posted_rows: dict[str, str] = {}
+        posted_cash: str | None = None
+        if posted is not None:
+            posted_rows = {
+                key[len(ROW_FIELD_PREFIX) :]: value
+                for key, value in posted.items()
+                if key.startswith(ROW_FIELD_PREFIX) and isinstance(value, str)
+            }
+            value = posted.get(CASH_FIELD)
+            posted_cash = value if isinstance(value, str) else None
+
+        def chosen(account_id: str) -> str:
+            return posted_rows.get(account_id, saved.get(account_id, ""))
 
         rows: list[dict[str, Any]] = []
         for account_id, account in sorted(
@@ -108,25 +146,33 @@ class SubReceivingAccountsWebService:
                     "currency": account.currency,
                     "is_active": account.is_active,
                     "listed": True,
-                    "selected": saved.get(account_id, ""),
+                    "original": saved.get(account_id, ""),
+                    "selected": chosen(account_id),
                 }
             )
-        for account_id, bank_id in saved.items():
-            if account_id not in listing.accounts:
-                rows.append(
-                    {
-                        "account_id": account_id,
-                        "name": None,
-                        "bank_name": None,
-                        "last4": None,
-                        "currency": None,
-                        "is_active": None,
-                        "listed": False,
-                        "selected": bank_id,
-                    }
-                )
-        cash_selected = read_cash_bank(db, organization_id) or ""
-        held = latest_held_payments(db, organization_id)
+        # Saved choices and accounts seen on held payments that Sub did not
+        # list (Sub down, or an account it no longer lists) still get a row.
+        extra_ids = [
+            account_id
+            for account_id in [*saved, *held_names]
+            if account_id not in listing.accounts
+        ]
+        for account_id in dict.fromkeys(extra_ids):
+            rows.append(
+                {
+                    "account_id": account_id,
+                    "name": held_names.get(account_id),
+                    "bank_name": None,
+                    "last4": None,
+                    "currency": None,
+                    "is_active": None,
+                    "listed": False,
+                    "short_id": _short_id(account_id),
+                    "original": saved.get(account_id, ""),
+                    "selected": chosen(account_id),
+                }
+            )
+        cash_selected = cash_saved if posted_cash is None else posted_cash
         return {
             "sub_status": listing.status,
             "sub_status_text": _STATUS_TEXT.get(listing.status, ""),
@@ -134,13 +180,21 @@ class SubReceivingAccountsWebService:
             "bank_options": options,
             "unavailable_ids": {
                 value
-                for value in [*saved.values(), cash_selected]
+                for value in [
+                    *saved.values(),
+                    *(row["selected"] for row in rows),
+                    cash_saved,
+                    cash_selected,
+                ]
                 if value and value not in option_ids
             },
             "cash_selected": cash_selected,
+            "cash_original": cash_saved,
             "held": held,
             "row_field_prefix": ROW_FIELD_PREFIX,
+            "original_field_prefix": ORIGINAL_FIELD_PREFIX,
             "cash_field": CASH_FIELD,
+            "cash_original_field": CASH_ORIGINAL_FIELD,
             "page_path": PAGE_PATH,
         }
 
@@ -151,29 +205,55 @@ class SubReceivingAccountsWebService:
         form: Mapping[str, Any],
         *,
         changed_by_id: str | None = None,
-    ) -> list[str]:
-        """Save the posted choices; returns the refusal reasons (empty = saved)."""
+        listing: SubAccountsListing | None = None,
+    ) -> tuple[list[str], SubAccountsListing]:
+        """Save the posted choices; returns (refusal reasons, the Sub listing).
+
+        Sub is read once, with one short attempt, only to check currencies; if
+        it does not answer the save still goes ahead for the accounts already
+        saved or seen on held payments. A refusal writes nothing and leaves the
+        session usable so the page can be shown again with what was posted.
+        """
         rows = {
             key[len(ROW_FIELD_PREFIX) :]: value
             for key, value in form.items()
             if key.startswith(ROW_FIELD_PREFIX) and isinstance(value, str)
         }
+        originals = {
+            key[len(ORIGINAL_FIELD_PREFIX) :]: value
+            for key, value in form.items()
+            if key.startswith(ORIGINAL_FIELD_PREFIX) and isinstance(value, str)
+        }
         cash = form.get(CASH_FIELD)
-        listing = load_sub_accounts(db, organization_id)
+        cash_original = form.get(CASH_ORIGINAL_FIELD)
+        if listing is None:
+            listing = load_sub_accounts(db, organization_id)
+        held_ids = [
+            row.receiving_account_id
+            for row in latest_held_payments(db, organization_id).rows
+            if row.receiving_account_id
+        ]
         try:
             save_receiving_accounts(
                 db,
                 organization_id,
                 ReceivingAccountsChoice(
-                    rows=rows, cash=cash if isinstance(cash, str) else None
+                    rows=rows,
+                    originals=originals,
+                    cash=cash if isinstance(cash, str) else None,
+                    cash_original=(
+                        cash_original if isinstance(cash_original, str) else None
+                    ),
                 ),
                 listed=listing.accounts,
+                known_ids=held_ids,
                 changed_by_id=changed_by_id,
             )
         except ReceivingAccountSettingsError as exc:
-            db.rollback()
-            return exc.errors
-        return []
+            # Nothing was written. No rollback: it would end the transaction
+            # that carries the tenant scope the page needs to list banks.
+            return exc.errors, listing
+        return [], listing
 
 
 sub_receiving_accounts_web_service = SubReceivingAccountsWebService()

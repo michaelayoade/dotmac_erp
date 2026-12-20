@@ -186,10 +186,15 @@ class FakeSub:
         self.accounts = accounts
 
     def get_payment_channels(self):
+        if self.channels is None:
+            raise RuntimeError("channel list unavailable")
         yield from self.channels
 
-    def get_collection_accounts(self):
+    def get_collection_accounts(self, **_):
         return list(self.accounts)
+
+    def get_payment(self, payment_id):
+        return next(p for p in self.payments if p.id == payment_id)
 
     def get_payments(self, account_id=None, status=None, updated_since=None, **_):
         since = datetime.fromisoformat(updated_since) if updated_since else None
@@ -372,15 +377,70 @@ class Run:
                 return result, posted
 
     def save(self, rows=None, cash=None):
+        """Save as the page does: the person was shown what is saved now."""
         with self.world.sessions() as db:
             db._receiving_probe = True
             with tenant_scope_for_session(db, self.world.org_a):
+                rows = rows or {}
+                saved = ra.read_bank_map(db, self.world.org_a)
                 ra.save_receiving_accounts(
                     db,
                     self.world.org_a,
-                    ra.ReceivingAccountsChoice(rows=rows or {}, cash=cash),
+                    ra.ReceivingAccountsChoice(
+                        rows=rows,
+                        originals={key: saved.get(key, "") for key in rows},
+                        cash=cash,
+                        cash_original=ra.read_cash_bank(db, self.world.org_a) or "",
+                    ),
                     listed={a.id: a for a in self.sub.get_collection_accounts()},
                 )
+
+    def webhook(self, payment_id):
+        """The webhook path: one payment by id, then posting."""
+        with self.world.sessions() as db:
+            db._receiving_probe = True
+            with tenant_scope_for_session(db, self.world.org_a):
+                service = DotmacSubSyncService(
+                    db,
+                    self.world.org_a,
+                    self.world.ar_id,
+                    config=DotmacSubConfig(
+                        api_url="https://sub.invalid", api_token="t"
+                    ),
+                )
+                service._client = self.sub
+                result = service.sync_payment_by_id(
+                    payment_id, created_by_user_id=SYSTEM_USER_ID
+                )
+                db.commit()
+                return result
+
+    def set_settings(self, bank_map=None, cash=None):
+        """Write the settings directly (a stale or hand-made value)."""
+        from app.models.domain_settings import SettingValueType
+        from app.schemas.settings import DomainSettingUpdate
+        from app.services.domain_settings import payments_settings
+
+        with self.world.admin() as db:
+            with tenant_scope_for_session(db, self.world.org_a):
+                if bank_map is not None:
+                    payments_settings.upsert_by_key(
+                        db,
+                        ra.MAP_SETTING_KEY,
+                        DomainSettingUpdate(
+                            value_type=SettingValueType.json, value_json=bank_map
+                        ),
+                        organization_id=self.world.org_a,
+                    )
+                if cash is not None:
+                    payments_settings.upsert_by_key(
+                        db,
+                        ra.CASH_SETTING_KEY,
+                        DomainSettingUpdate(
+                            value_type=SettingValueType.string, value_text=cash
+                        ),
+                        organization_id=self.world.org_a,
+                    )
 
     def read(self, fn):
         with self.world.sessions() as db:
@@ -529,21 +589,7 @@ def test_an_unusable_bank_is_refused_on_save_and_on_use(world, sub, bank):
     assert run.read(lambda db: ra.read_bank_map(db, world.org_a)) == {}
 
     # Use-time: even if a stale entry exists, the payment is held, not routed.
-    from app.models.domain_settings import SettingValueType
-    from app.schemas.settings import DomainSettingUpdate
-    from app.services.domain_settings import payments_settings
-
-    with world.admin() as db:
-        with tenant_scope_for_session(db, world.org_a):
-            payments_settings.upsert_by_key(
-                db,
-                ra.MAP_SETTING_KEY,
-                DomainSettingUpdate(
-                    value_type=SettingValueType.json,
-                    value_json={SUB_ACCOUNT: str(bad)},
-                ),
-                organization_id=world.org_a,
-            )
+    run.set_settings(bank_map={SUB_ACCOUNT: str(bad)})
     first, _ = run.sync()
     assert first.created == 0
     assert any(r["receiving_account_id"] == SUB_ACCOUNT for r in first.held)
@@ -591,3 +637,159 @@ def test_eligibility_and_reasons_on_real_rows(world):
     assert "GL account" in got["reasons"]["no_posting"]
     assert "USD" in got["reasons"]["usd"]
     assert "not found" in got["reasons"]["other_org"]
+
+
+# ---- review fixes ----------------------------------------------------------
+
+
+def _paystack_world(world, channels):
+    return FakeSub(
+        payments=[_payment("pay-ps", "ch-ps", SUB_ACCOUNT, T1)],
+        channels=channels,
+        accounts=[
+            CollectionAccountRecord(
+                SUB_ACCOUNT, "Main account", "Synthetic", "4321", "NGN", True
+            )
+        ],
+    )
+
+
+def test_f1_a_failed_channel_list_never_lets_the_map_route_a_rule_channel(world):
+    # The channel is a Paystack-rule channel, but its name could not be loaded.
+    sub = _paystack_world(world, channels=None)
+    run = Run(world, sub)
+    run.set_settings(bank_map={SUB_ACCOUNT: str(world.banks.main)})
+    result, _ = run.sync()
+    assert result.created == 0 and len(result.errors) == 1
+    assert [r["count"] for r in result.held] == [1]
+    assert _receipts(world) == {}
+
+
+def test_f1_the_webhook_path_loads_names_so_the_rule_is_not_bypassed(world):
+    from app.services.dotmac_sub.sync._bank_mapping import (
+        MissingPaymentBankMappingError,
+    )
+
+    sub = _paystack_world(world, channels=[{"id": "ch-ps", "name": "Paystack"}])
+    run = Run(world, sub)
+    run.set_settings(bank_map={SUB_ACCOUNT: str(world.banks.main)})
+    # The Paystack rule has no collection bank here: refused, never the map.
+    with pytest.raises(MissingPaymentBankMappingError):
+        run.webhook("pay-ps")
+    assert _receipts(world) == {}
+
+
+def test_f1_the_webhook_path_routes_a_settings_channel_at_once(world):
+    sub = _paystack_world(world, channels=[{"id": "ch-ps", "name": "Bank Transfer"}])
+    run = Run(world, sub)
+    run.set_settings(bank_map={SUB_ACCOUNT: str(world.banks.main)})
+    run.webhook("pay-ps")
+    assert _receipts(world)["pay-ps"][0] == world.banks.main
+
+
+def _refunded(sub, account=SUB_ACCOUNT):
+    sub.payments = [
+        PaymentRecord(
+            **{
+                **sub.payments[0].__dict__,
+                "status": "partially_refunded",
+                "refunded_amount": Decimal("50.00"),
+                "updated_at": T2,
+                "collection_account_id": account,
+            }
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    "change", ["mapped_elsewhere", "mapping_cleared", "bank_closed", "corrected_in_sub"]
+)
+def test_f2_a_posted_receipt_keeps_its_bank_through_a_refund(world, sub, change):
+    run = Run(world, sub)
+    run.save(rows={SUB_ACCOUNT: str(world.banks.main)})
+    run.sync()
+    before = _receipts(world)["pay-transfer"]
+    assert before[0] == world.banks.main and before[1] is not None
+
+    account = SUB_ACCOUNT
+    if change == "mapped_elsewhere":
+        run.set_settings(bank_map={SUB_ACCOUNT: str(world.banks.cash)})
+    elif change == "mapping_cleared":
+        run.set_settings(bank_map={})
+    elif change == "bank_closed":
+        with world.admin() as db:
+            db.execute(text("SET LOCAL app.bypass_rls = 'true'"))
+            db.execute(
+                text(
+                    "UPDATE banking.bank_accounts SET status = 'closed' "
+                    "WHERE bank_account_id = :id"
+                ),
+                {"id": world.banks.main},
+            )
+            db.commit()
+    else:
+        account = str(uuid.uuid4())
+    sub.payments = [p for p in sub.payments if p.id == "pay-transfer"]
+    _refunded(sub, account)
+    result, posted = run.sync()
+    assert result.errors == [], result.errors
+    assert result.updated == 1 and result.held == []
+    assert _receipts(world)["pay-transfer"][0] == world.banks.main
+
+
+def test_f3_cash_with_an_ineligible_saved_entry_is_held_not_sent_to_cash(world, sub):
+    sub.payments = [_payment("pay-c", "ch-cash", SUB_ACCOUNT, T1)]
+    run = Run(world, sub)
+    run.set_settings(
+        bank_map={SUB_ACCOUNT: str(world.banks.inactive)}, cash=str(world.banks.cash)
+    )
+    result, _ = run.sync()
+    assert result.created == 0 and len(result.errors) == 1
+    assert _receipts(world) == {}
+
+
+def test_f3_cash_with_no_entry_for_its_account_uses_the_cash_account(world, sub):
+    sub.payments = [_payment("pay-c", "ch-cash", SUB_ACCOUNT, T1)]
+    run = Run(world, sub)
+    run.set_settings(bank_map={}, cash=str(world.banks.cash))
+    result, _ = run.sync()
+    assert result.created == 1
+    assert _receipts(world)["pay-c"][0] == world.banks.cash
+
+
+def test_m3_two_savers_do_not_silently_undo_each_other(world, sub):
+    run = Run(world, sub)
+    other_account = str(uuid.uuid4())
+    run.set_settings(bank_map={other_account: str(world.banks.cash)})
+    # This person's page was opened when nothing was saved for SUB_ACCOUNT, and
+    # showed the other account as empty; the other person has saved since.
+    with world.sessions() as db:
+        db._receiving_probe = True
+        with tenant_scope_for_session(db, world.org_a):
+            with pytest.raises(ra.ReceivingAccountSettingsError, match="someone else"):
+                ra.save_receiving_accounts(
+                    db,
+                    world.org_a,
+                    ra.ReceivingAccountsChoice(
+                        rows={
+                            SUB_ACCOUNT: str(world.banks.main),
+                            other_account: str(world.banks.main),
+                        },
+                        originals={SUB_ACCOUNT: "", other_account: ""},
+                    ),
+                    listed={a.id: a for a in sub.get_collection_accounts()},
+                    known_ids=[other_account],
+                )
+    saved = run.read(lambda db: ra.read_bank_map(db, world.org_a))
+    assert saved == {other_account: str(world.banks.cash)}
+
+
+def test_m3_map_and_cash_are_saved_together(world, sub):
+    run = Run(world, sub)
+    run.save(rows={SUB_ACCOUNT: str(world.banks.main)}, cash=str(world.banks.cash))
+    assert run.read(lambda db: ra.read_bank_map(db, world.org_a)) == {
+        SUB_ACCOUNT: str(world.banks.main)
+    }
+    assert run.read(lambda db: ra.read_cash_bank(db, world.org_a)) == str(
+        world.banks.cash
+    )

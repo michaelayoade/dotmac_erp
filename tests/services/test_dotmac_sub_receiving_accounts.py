@@ -481,6 +481,7 @@ def sync_harness(changed=True):
     service._ensure_wht_terminal_consequence = MagicMock()
     service._payment_channel_names = {}
     service._channel_name = lambda cid: service._payment_channel_names.get(cid, "")
+    service._bank_chosen_by_settings = MagicMock(return_value=False)
     return service
 
 
@@ -679,13 +680,30 @@ class SaveWorld:
             self.writes.append((key, payload.value_json or payload.value_text))
 
         monkeypatch.setattr(domain_settings.payments_settings, "upsert_by_key", upsert)
+        monkeypatch.setattr(ra, "invalidate_setting_cache", lambda *a, **k: None)
 
-    def save(self, rows, cash=None, listed=()):
+    def save(
+        self, rows, cash=None, listed=(), originals=None, cash_original=None, known=()
+    ):
+        """Post ``rows`` having been shown ``originals`` (default: what is saved)."""
+        shown = (
+            {key: self.saved.get(key, "") for key in rows}
+            if originals is None
+            else originals
+        )
         ra.save_receiving_accounts(
             MagicMock(),
             uuid4(),
-            ra.ReceivingAccountsChoice(rows=rows, cash=cash),
+            ra.ReceivingAccountsChoice(
+                rows=rows,
+                originals=shown,
+                cash=cash,
+                cash_original=(self.cash or "")
+                if cash_original is None
+                else cash_original,
+            ),
             listed={a.id: a for a in listed},
+            known_ids=known,
         )
 
 
@@ -734,7 +752,12 @@ def test_save_checks_the_bank_against_the_sub_account_currency(monkeypatch):
     ra.save_receiving_accounts(
         MagicMock(),
         uuid4(),
-        ra.ReceivingAccountsChoice(rows={ACCOUNT_A: bank}, cash=bank),
+        ra.ReceivingAccountsChoice(
+            rows={ACCOUNT_A: bank},
+            originals={ACCOUNT_A: ""},
+            cash=bank,
+            cash_original="",
+        ),
         listed={ACCOUNT_A: sub_account(ACCOUNT_A, currency="USD")},
     )
     assert seen == ["USD", None]
@@ -865,3 +888,239 @@ def test_reconciliation_runs_store_the_held_rows_of_their_payments_result():
         [SyncResult(True, "invoices"), SyncResult(True, "payments", held=ROWS)],
     )
     assert [e["held"] for e in run.errors] == [ROWS]
+
+
+# ---- review fixes: F1, F2, F3, M3, M4, L4 -----------------------------------
+
+
+def test_unknown_channel_name_never_uses_the_map_or_the_cash_setting(monkeypatch):
+    bank, cash = str(uuid4()), str(uuid4())
+    settings = Settings(
+        monkeypatch,
+        bank_map={ACCOUNT_A: bank},
+        cash=cash,
+        eligible={(bank, "NGN"), (cash, "NGN")},
+    )
+    service = resolver("Paystack")
+    service._payment_channel_names = {}  # names not loaded (webhook, failed list)
+    assert (
+        service._get_bank_account_for_channel("channel", "NGN", payment=payment())
+        is None
+    )
+    assert settings.checked == []
+    # Statement evidence may still answer.
+    evidence = uuid4()
+    service._paystack_bank_from_statement = MagicMock(return_value=evidence)
+    assert (
+        service._get_bank_account_for_channel("channel", "NGN", payment=payment())
+        == evidence
+    )
+
+
+def test_no_channel_at_all_still_uses_the_map(monkeypatch):
+    bank = str(uuid4())
+    Settings(monkeypatch, bank_map={ACCOUNT_A: bank}, eligible={(bank, "NGN")})
+    got = resolver()._get_bank_account_for_channel(
+        None, "NGN", payment=payment(channel=None)
+    )
+    assert str(got) == bank
+
+
+def test_cash_with_an_ineligible_saved_entry_is_held_not_sent_to_cash(monkeypatch):
+    bank, cash = str(uuid4()), str(uuid4())
+    Settings(
+        monkeypatch, bank_map={ACCOUNT_A: bank}, cash=cash, eligible={(cash, "NGN")}
+    )
+    assert (
+        resolver("Cash")._get_bank_account_for_channel(
+            "channel", "NGN", payment=payment()
+        )
+        is None
+    )
+
+
+def test_cash_with_no_entry_for_the_account_uses_the_cash_setting(monkeypatch):
+    bank, cash = str(uuid4()), str(uuid4())
+    Settings(
+        monkeypatch,
+        bank_map={ACCOUNT_B: bank},
+        cash=cash,
+        eligible={(bank, "NGN"), (cash, "NGN")},
+    )
+    got = resolver("Cash")._get_bank_account_for_channel(
+        "channel", "NGN", payment=payment()
+    )
+    assert str(got) == cash
+
+
+def test_ineligible_entry_is_held_on_a_non_cash_channel_too(monkeypatch):
+    bank = str(uuid4())
+    Settings(monkeypatch, bank_map={ACCOUNT_A: bank}, eligible=())
+    assert (
+        resolver()._get_bank_account_for_channel("channel", "NGN", payment=payment())
+        is None
+    )
+
+
+@pytest.mark.parametrize(
+    ("name", "is_cash"),
+    [
+        ("Cash", True),
+        ("Cash desk", True),
+        ("Cash-on-delivery", True),
+        ("Cashless", False),
+    ],
+)
+def test_cash_rule_matches_whole_words_only(monkeypatch, name, is_cash):
+    cash = str(uuid4())
+    Settings(monkeypatch, cash=cash, eligible={(cash, "NGN")})
+    got = resolver(name)._get_bank_account_for_channel(
+        "channel", "NGN", payment=payment(None)
+    )
+    assert (str(got) == cash) is is_cash
+
+
+def test_posted_receipt_routed_by_settings_keeps_its_bank_whatever_they_say():
+    service = sync_harness(changed=True)
+    posted_bank = uuid4()
+    local = MagicMock(journal_entry_id=uuid4(), bank_account_id=posted_bank)
+    service._find_local_payment.return_value = local
+    service._bank_chosen_by_settings.return_value = True
+    for now in (uuid4(), None):  # mapped elsewhere, or the mapping was cleared
+        service._get_bank_account_for_channel.return_value = now
+        try:
+            service._sync_single_payment(
+                payment(ACCOUNT_A), SyncResult(True, "payments"), None, False
+            )
+        except PostedPaymentBankCorrectionRequiredError:  # pragma: no cover
+            pytest.fail("a settings-routed receipt must keep its posted bank")
+        except MissingPaymentBankMappingError:  # pragma: no cover
+            pytest.fail("a posted receipt must not be held when settings change")
+        assert local.bank_account_id == posted_bank
+
+
+def test_posted_receipt_routed_by_a_rule_still_demands_a_correction():
+    service = sync_harness(changed=True)
+    service._find_local_payment.return_value = SimpleNamespace(
+        journal_entry_id=uuid4(), bank_account_id=uuid4()
+    )
+    service._bank_chosen_by_settings.return_value = False
+    service._get_bank_account_for_channel.return_value = uuid4()
+    with pytest.raises(PostedPaymentBankCorrectionRequiredError):
+        service._sync_single_payment(
+            payment(ACCOUNT_A), SyncResult(True, "payments"), None, False
+        )
+
+
+def test_a_broken_feed_marks_the_held_count_unknown():
+    service = held_harness([replace(payment(ACCOUNT_A, "c1"), id="p1")])
+    from app.services.dotmac_sub.client import DotmacSubError
+
+    service.client.get_payments.side_effect = DotmacSubError("down")
+    result = service.sync_payments()
+    assert result.held_unknown is True and result.held == []
+
+
+def test_a_task_records_an_unknown_count_for_a_broken_feed():
+    from app.tasks import dotmac_sub as tasks
+
+    run = _history()
+    db = MagicMock()
+    db.get.return_value = run
+    tasks._record_incremental_phase_result(
+        db, uuid4(), SyncResult(False, "payments", held_unknown=True)
+    )
+    entry = next(e for e in run.errors if e["name"] == HELD_PAYMENTS_ENTRY)
+    assert entry["unknown"] is True and run.error_count == 0
+
+
+def test_webhook_payment_loads_the_channel_names_first(monkeypatch):
+    from app.services.dotmac_sub.sync._service import DotmacSubSyncService
+
+    service = DotmacSubSyncService.__new__(DotmacSubSyncService)
+    order = []
+    service._load_payment_channels = lambda: order.append("names")
+    client = MagicMock()
+
+    def stop(_id):
+        order.append("get")
+        raise RuntimeError("stop")
+
+    client.get_payment.side_effect = stop
+    monkeypatch.setattr(DotmacSubSyncService, "client", client)
+    with pytest.raises(RuntimeError):
+        service.sync_payment_by_id("p1")
+    assert order == ["names", "get"]
+
+
+def test_save_writes_only_changed_rows_in_one_commit(monkeypatch):
+    kept, mine, theirs = str(uuid4()), str(uuid4()), str(uuid4())
+    world = SaveWorld(monkeypatch, saved={ACCOUNT_B: kept})
+    db = MagicMock()
+    ra.save_receiving_accounts(
+        db,
+        uuid4(),
+        ra.ReceivingAccountsChoice(
+            rows={ACCOUNT_A: mine, ACCOUNT_B: kept},
+            originals={ACCOUNT_A: "", ACCOUNT_B: kept},
+            cash=theirs,
+            cash_original="",
+        ),
+        listed={ACCOUNT_A: sub_account(ACCOUNT_A)},
+    )
+    assert [key for key, _ in world.writes] == [ra.MAP_SETTING_KEY, ra.CASH_SETTING_KEY]
+    assert world.writes[0][1] == {ACCOUNT_A: mine, ACCOUNT_B: kept}
+    db.commit.assert_called_once()
+
+
+def test_a_row_someone_else_changed_is_refused_not_overwritten(monkeypatch):
+    theirs, mine = str(uuid4()), str(uuid4())
+    world = SaveWorld(monkeypatch, saved={ACCOUNT_A: theirs})
+    with pytest.raises(ra.ReceivingAccountSettingsError, match="someone else"):
+        world.save(
+            {ACCOUNT_A: mine},
+            listed=[sub_account(ACCOUNT_A)],
+            originals={ACCOUNT_A: ""},  # the page showed it empty
+        )
+    assert world.writes == []
+
+
+def test_a_row_that_was_not_changed_does_not_clear_someone_elses_entry(monkeypatch):
+    theirs = str(uuid4())
+    world = SaveWorld(monkeypatch, saved={ACCOUNT_A: theirs})
+    # The page showed it empty and still posts empty: no change, entry stays.
+    world.save(
+        {ACCOUNT_A: ""}, listed=[sub_account(ACCOUNT_A)], originals={ACCOUNT_A: ""}
+    )
+    assert world.writes == []
+
+
+def test_cash_changed_by_someone_else_is_refused(monkeypatch):
+    world = SaveWorld(monkeypatch, cash=str(uuid4()))
+    with pytest.raises(ra.ReceivingAccountSettingsError, match="cash"):
+        world.save({}, cash=str(uuid4()), cash_original="")
+    assert world.writes == []
+
+
+def test_held_account_ids_pass_the_known_account_check(monkeypatch):
+    world = SaveWorld(monkeypatch)
+    bank = str(uuid4())
+    with pytest.raises(ra.ReceivingAccountSettingsError, match="not a known"):
+        world.save({ACCOUNT_A: bank}, listed=[])
+    world.save({ACCOUNT_A: bank}, listed=[], known=[ACCOUNT_A])
+    assert world.writes == [(ra.MAP_SETTING_KEY, {ACCOUNT_A: bank})]
+
+
+def test_collection_accounts_can_include_inactive_ones():
+    c = client()
+    seen = []
+
+    def fake_request(method, endpoint, params=None, **_):
+        seen.append(dict(params))
+        inactive = params.get("is_active") == "false"
+        return {"items": [{"id": ACCOUNT_B if inactive else ACCOUNT_A, "name": "x"}]}
+
+    c._request = fake_request  # type: ignore[method-assign]
+    got = c.get_collection_accounts(include_inactive=True)
+    assert {a.id for a in got} == {ACCOUNT_A, ACCOUNT_B}
+    assert [p.get("is_active") for p in seen] == [None, "false"]

@@ -14,7 +14,7 @@ eligible entry is treated as absent on use; it never selects a default bank.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -25,6 +25,7 @@ from app.services.dotmac_sub.bank_eligibility import (
     eligible_bank_account_id,
 )
 from app.services.dotmac_sub.client import CollectionAccountRecord
+from app.services.settings_cache import invalidate_setting_cache
 from app.services.settings_spec import resolve_value
 
 logger = logging.getLogger(__name__)
@@ -108,15 +109,20 @@ def cash_bank(db, organization_id: UUID, currency_code: str) -> UUID | None:
 
 @dataclass(frozen=True)
 class ReceivingAccountsChoice:
-    """What the page posted: one entry per row shown, plus the cash select.
+    """What the page posted, with what the page showed when it was opened.
 
-    ``rows`` maps a Sub receiving account id to a bank id, or "" to clear it.
-    ``cash`` is a bank id, "" to clear, or None when the cash select was not
-    posted at all (left untouched).
+    ``rows`` maps a Sub receiving account id to the bank id now chosen ("" =
+    none); ``originals`` maps the same ids to the value the page SHOWED. Only a
+    row whose choice differs from what was shown is written, and only if the
+    saved value is still the one that was shown, so two people saving at once
+    cannot silently undo each other. ``cash`` and ``cash_original`` do the same
+    for the cash select (``cash`` None = not posted, left untouched).
     """
 
     rows: Mapping[str, str]
-    cash: str | None
+    originals: Mapping[str, str]
+    cash: str | None = None
+    cash_original: str | None = None
 
 
 def save_receiving_accounts(
@@ -125,20 +131,30 @@ def save_receiving_accounts(
     choice: ReceivingAccountsChoice,
     *,
     listed: Mapping[str, CollectionAccountRecord],
+    known_ids: Collection[str] = (),
     changed_by_id: str | None = None,
 ) -> None:
-    """Validate every posted choice, then write; any refusal writes nothing.
+    """Validate every changed choice, then write both settings in ONE commit.
 
-    Saved entries that are not posted back (for example an account Sub does not
-    list right now) are kept as they are. Posting an id that is neither listed
-    by Sub nor already saved is refused rather than stored unchecked.
+    Any refusal writes nothing. Saved entries that are not posted back (for
+    example an account Sub does not list right now) are kept as they are. An id
+    that is neither listed by Sub, nor already saved, nor in ``known_ids`` (for
+    example accounts seen on held payments) is refused rather than stored
+    unchecked.
     """
-    from app.services.domain_settings import payments_settings
+    from app.services.domain_settings import _lock_setting_identity, payments_settings
 
     errors: list[str] = []
-    saved = read_bank_map(db, organization_id)
     if len(choice.rows) > _MAX_ENTRIES:
         raise ReceivingAccountSettingsError(["too many receiving accounts posted"])
+
+    # Serialise concurrent savers on the two settings, then read what is saved
+    # NOW (the locks last until the commit below).
+    for key in sorted((MAP_SETTING_KEY, CASH_SETTING_KEY)):
+        _lock_setting_identity(db, SettingDomain.payments, key, organization_id)
+    saved = read_bank_map(db, organization_id)
+    saved_cash = read_cash_bank(db, organization_id) or ""
+    known = {_uuid_text(value) for value in known_ids} - {None}
 
     merged = dict(saved)
     for raw_account_id, raw_bank_id in choice.rows.items():
@@ -147,20 +163,30 @@ def save_receiving_accounts(
             errors.append("a receiving account id is not valid")
             continue
         record = listed.get(account_id)
-        label = record.name if record else f"unlisted account {account_id[:8]}"
-        if record is None and account_id not in saved:
+        label = record.name if record else f"account {account_id[:8]}"
+        posted = (raw_bank_id or "").strip()
+        shown_raw = choice.originals.get(raw_account_id)
+        if shown_raw is None:
+            errors.append(f"{label}: the page did not say what it showed; reload")
+            continue
+        shown = shown_raw.strip()
+        if posted == shown:
+            continue  # not changed by this person: whatever is saved stays
+        if saved.get(account_id, "") != shown:
+            errors.append(
+                f"{label}: changed by someone else since this page was opened; reload"
+            )
+            continue
+        if record is None and account_id not in saved and account_id not in known:
             errors.append(f"{label}: not a known receiving account")
             continue
-        bank_text = (raw_bank_id or "").strip()
-        if not bank_text:
+        if not posted:
             merged.pop(account_id, None)
             continue
-        bank_id = _uuid_text(bank_text)
+        bank_id = _uuid_text(posted)
         if bank_id is None:
             errors.append(f"{label}: the chosen bank account is not valid")
             continue
-        if saved.get(account_id) == bank_id:
-            continue  # unchanged: kept as saved, checked again on every use
         currency = record.currency if record else None
         problem = bank_account_problem(db, organization_id, UUID(bank_id), currency)
         if problem:
@@ -168,20 +194,36 @@ def save_receiving_accounts(
             continue
         merged[account_id] = bank_id
 
-    cash_value: str | None = None
-    write_cash = choice.cash is not None
-    if choice.cash is not None and choice.cash.strip():
-        cash_value = _uuid_text(choice.cash)
-        if cash_value is None:
-            errors.append("cash: the chosen bank account is not valid")
-        elif cash_value != read_cash_bank(db, organization_id):
-            problem = bank_account_problem(db, organization_id, UUID(cash_value), None)
-            if problem:
-                errors.append(f"cash: {problem}")
+    cash_value = saved_cash
+    if choice.cash is not None:
+        posted_cash = choice.cash.strip()
+        shown_cash = (choice.cash_original or "").strip()
+        if choice.cash_original is None:
+            errors.append("cash: the page did not say what it showed; reload")
+        elif posted_cash != shown_cash:
+            if saved_cash != shown_cash:
+                errors.append(
+                    "cash: changed by someone else since this page was opened; reload"
+                )
+            elif not posted_cash:
+                cash_value = ""
+            else:
+                normalised = _uuid_text(posted_cash)
+                if normalised is None:
+                    errors.append("cash: the chosen bank account is not valid")
+                else:
+                    problem = bank_account_problem(
+                        db, organization_id, UUID(normalised), None
+                    )
+                    if problem:
+                        errors.append(f"cash: {problem}")
+                    else:
+                        cash_value = normalised
 
     if errors:
         raise ReceivingAccountSettingsError(errors)
 
+    changed: list[str] = []
     if merged != saved:
         payments_settings.upsert_by_key(
             db,
@@ -193,15 +235,25 @@ def save_receiving_accounts(
             ),
             changed_by_id=changed_by_id,
             organization_id=organization_id,
+            commit=False,
         )
-    if write_cash and (cash_value or "") != (read_cash_bank(db, organization_id) or ""):
+        changed.append(MAP_SETTING_KEY)
+    if cash_value != saved_cash:
         payments_settings.upsert_by_key(
             db,
             CASH_SETTING_KEY,
             DomainSettingUpdate(
                 value_type=SettingValueType.string,
-                value_text=cash_value or "",
+                value_text=cash_value,
             ),
             changed_by_id=changed_by_id,
             organization_id=organization_id,
+            commit=False,
         )
+        changed.append(CASH_SETTING_KEY)
+    if changed:
+        db.commit()
+        for key in changed:
+            invalidate_setting_cache(
+                SettingDomain.payments, key, organization_id=organization_id
+            )

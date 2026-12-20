@@ -59,6 +59,7 @@ class PaymentSyncMixin:
     _get_customer_for_account: Any
     _get_bank_account_for_channel: Any
     _channel_name: Any
+    _bank_chosen_by_settings: Any
     _get_sync_watermark: Any
     _advance_sync_watermark: Any
     _generate_payment_number: Any
@@ -165,6 +166,8 @@ class PaymentSyncMixin:
             )
         except DotmacSubError as e:
             result.success = False
+            # The feed broke part way: whatever was counted as held is partial.
+            result.held_unknown = True
             result.message = f"dotmac_sub API error: {e.message}"
             result.errors.append(result.message)
             logger.error(result.message)
@@ -359,6 +362,20 @@ class PaymentSyncMixin:
         bank_account_id = self._get_bank_account_for_channel(
             pay.payment_channel_id, currency_code, payment=pay
         )
+        payment: CustomerPayment | None = self._find_local_payment(external_id)
+        if (
+            payment is not None
+            and payment.journal_entry_id is not None
+            and payment.bank_account_id is not None
+            and self._bank_chosen_by_settings(
+                pay.payment_channel_id, currency_code, payment=pay
+            )
+        ):
+            # No name rule or statement evidence decides this receipt: its bank
+            # came from Finance's saved settings, which people edit. An already
+            # posted receipt keeps the bank it was posted to, whatever the
+            # settings say now (refunds, reversals and reposting included).
+            bank_account_id = payment.bank_account_id
         if gross_amount != Decimal("0") and bank_account_id is None:
             # Fail before creating a receipt, applying allocations, or reversing
             # an existing journal. The caller rolls back this row's savepoint.
@@ -370,8 +387,6 @@ class PaymentSyncMixin:
             )
         method = self._map_payment_method(pay.payment_channel_id)
         channel_name = self._channel_name(pay.payment_channel_id) or "dotmac_sub"
-
-        payment: CustomerPayment | None = self._find_local_payment(external_id)
 
         if (
             payment is not None

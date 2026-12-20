@@ -450,7 +450,9 @@ def _record_incremental_phase_result(
     history.skipped_count = (history.skipped_count or 0) + result.skipped
     for error in result.errors[:100]:
         history.add_error(_SOURCE, result.entity_type, error)
-    if getattr(result, "held", None):
+    if getattr(result, "held_unknown", False):
+        history.record_held_payments(result.held, unknown=True)
+    elif getattr(result, "held", None):
         history.record_held_payments(result.held)
     if complete:
         history.complete()
@@ -501,7 +503,9 @@ def _finalize_sync(
     for error in _collect_errors(sync_results)[:100]:
         history_fresh.add_error(_SOURCE, "sync", error)
     held = [row for result in sync_results for row in getattr(result, "held", [])]
-    if held:
+    if any(getattr(result, "held_unknown", False) for result in sync_results):
+        history_fresh.record_held_payments(held, unknown=True)
+    elif held:
         history_fresh.record_held_payments(held)
     history_fresh.complete()
 

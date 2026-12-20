@@ -168,12 +168,16 @@ class SyncHistory(Base):
             )
         self.error_count += 1
 
-    def record_held_payments(self, rows: list[dict[str, Any]]) -> None:
+    def record_held_payments(
+        self, rows: list[dict[str, Any]], *, unknown: bool = False
+    ) -> None:
         """Record this run's held-payment counts as one structured entry.
 
         Counts per channel and receiving account only (no customer, no amount).
         It is not an error of its own, so ``error_count`` is untouched, and it
         replaces any earlier entry so a run reports its held payments once.
+        ``unknown`` marks a run whose payments feed broke: its rows are partial,
+        so readers skip it rather than treating it as "nothing held".
         """
         total = sum(int(row.get("count", 0)) for row in rows)
         kept = [
@@ -187,6 +191,7 @@ class SyncHistory(Base):
                 "name": HELD_PAYMENTS_ENTRY,
                 "error": f"{total} payment(s) held for lack of a receiving bank account",
                 "held": rows,
+                **({"unknown": True} if unknown else {}),
             }
         )
         # Reassigned (not appended in place) so the JSONB change is detected.

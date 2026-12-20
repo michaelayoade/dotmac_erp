@@ -47,12 +47,13 @@
                         {% set field = row_field_prefix ~ row.account_id %}
                         <tr>
                             <td class="font-medium text-slate-900 dark:text-white">
-                                <label for="{{ field }}">{{ row.name if row.name else 'Not listed by Sub' }}</label>
+                                <label for="{{ field }}">{{ row.name if row.name else ('Not listed by Sub' ~ (' ' ~ row.short_id if row.short_id else '')) }}</label>
                                 {% if row.is_active == false %}<span class="text-xs text-slate-500 dark:text-slate-400">(inactive)</span>{% endif %}
                             </td>
                             <td class="hidden sm:table-cell font-mono tabular-nums">{{ row.last4 if row.last4 else '—' }}</td>
                             <td class="hidden sm:table-cell">{{ row.currency if row.currency else '—' }}</td>
                             <td>
+                                <input type="hidden" name="{{ original_field_prefix ~ row.account_id }}" value="{{ row.original }}">
                                 <select id="{{ field }}" name="{{ field }}" class="form-select">
                                     <option value="">Not set</option>
                                     {% for option in bank_options if not row.currency or option.currency == row.currency or option.id == row.selected %}
@@ -75,6 +76,7 @@
         <div class="admin-card p-6 space-y-4">
             <div>
                 <label for="{{ cash_field }}" class="form-label">Cash</label>
+                <input type="hidden" name="{{ cash_original_field }}" value="{{ cash_original }}">
                 <select id="{{ cash_field }}" name="{{ cash_field }}" class="form-select">
                     <option value="">Not set</option>
                     {% for option in bank_options %}

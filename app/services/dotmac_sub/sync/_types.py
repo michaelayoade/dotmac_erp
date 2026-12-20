@@ -30,6 +30,8 @@ class SyncResult:
     # and receiving account: [{"channel", "channel_id", "receiving_account",
     # "receiving_account_id", "count"}]. Counts only; no customer or amount.
     held: list[dict[str, Any]] = field(default_factory=list)
+    # The payments feed failed part way, so ``held`` is incomplete.
+    held_unknown: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {

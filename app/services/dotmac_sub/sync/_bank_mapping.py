@@ -20,8 +20,17 @@ from app.services.dotmac_sub.client import PaymentRecord
 from app.services.dotmac_sub.receiving_accounts import (
     bank_for_receiving_account,
     cash_bank,
+    has_map_entry,
 )
 from app.services.settings_spec import resolve_value
+
+
+def _has_whole_word(name: str, fragment: str) -> bool:
+    """True when ``fragment`` is in ``name`` as whole words, not inside a word
+    (a cash rule must not catch a channel called "cashless")."""
+    return (
+        re.search(rf"(?<![a-z0-9]){re.escape(fragment)}(?![a-z0-9])", name) is not None
+    )
 
 
 def _norm(value: str | None) -> str:
@@ -113,19 +122,49 @@ class BankMappingMixin:
         *,
         payment: PaymentRecord | None = None,
     ) -> UUID | None:
-        name = _norm(self._channel_name(channel_id))
+        return self._route_bank_account(channel_id, currency_code, payment=payment)[0]
+
+    def _bank_chosen_by_settings(
+        self,
+        channel_id: str | None,
+        currency_code: str,
+        *,
+        payment: PaymentRecord | None = None,
+    ) -> bool:
+        """True when no name rule and no statement evidence decides this payment.
+
+        Such a payment's bank came from Finance's saved settings (or could not
+        be told), so an already posted receipt keeps the bank it was posted to.
+        """
+        route = self._route_bank_account(channel_id, currency_code, payment=payment)
+        return route[1] in {"settings", "unknown"}
+
+    def _route_bank_account(
+        self,
+        channel_id: str | None,
+        currency_code: str,
+        *,
+        payment: PaymentRecord | None = None,
+    ) -> tuple[UUID | None, str]:
+        """The bank and how it was decided: rule, evidence, settings or unknown."""
+        raw_name = self._channel_name(channel_id)
+        name = _norm(raw_name)
         cache_key = f"{channel_id or ''}:{currency_code}"
         explicit_cash = False
+        cash_whole_word = False
         if name:
             cached = self._bank_account_mapping.get(cache_key)
             if cached:
-                return cached
+                return cached, "rule"
             for fragment, erp_fragment in self._bank_name_mapping.items():
                 if _norm(fragment) and _norm(fragment) in name:
                     if erp_fragment is None:
                         # The explicit cash rule: no bank by name. Only the
                         # chosen receiving account or cash account may answer.
                         explicit_cash = True
+                        cash_whole_word = _has_whole_word(
+                            (raw_name or "").lower(), fragment.lower().strip()
+                        )
                         break
                     acct = (
                         self._get_paystack_collection_bank(currency_code)
@@ -136,20 +175,33 @@ class BankMappingMixin:
                         self._bank_account_mapping[cache_key] = acct
                     # An explicitly configured but unavailable bank is not
                     # permission to post to an unrelated default account.
-                    return acct
+                    return acct, "rule"
         if explicit_cash:
-            return self._bank_from_receiving_settings(payment, currency_code, cash=True)
+            return (
+                self._bank_from_receiving_settings(
+                    payment,
+                    currency_code,
+                    cash=cash_whole_word,
+                ),
+                "settings",
+            )
         # Missing/unknown source channels are not permission to choose the
         # first bank. A legacy Paystack reference must have provider-imported
         # evidence; otherwise the existing preflight quarantines the row.
         if payment is not None:
             evidence = self._paystack_bank_from_statement(payment, currency_code)
             if evidence is not None:
-                return evidence
-            return self._bank_from_receiving_settings(
-                payment, currency_code, cash=False
+                return evidence, "evidence"
+        if channel_id and not name:
+            # The channel's name is not known (webhook path or a failed channel
+            # list), so a name rule may well apply: never answer from settings.
+            return None, "unknown"
+        if payment is not None:
+            return (
+                self._bank_from_receiving_settings(payment, currency_code, cash=False),
+                "settings",
             )
-        return None
+        return None, "settings"
 
     def _bank_from_receiving_settings(
         self,
@@ -161,19 +213,22 @@ class BankMappingMixin:
         """Finance's saved choice, for a payment no name rule or evidence routes.
 
         The answer depends on the payment (its receiving account), not only on
-        its channel, so it is never stored in the per-channel cache. An entry
-        that is no longer eligible is treated as absent: nothing here falls
-        back to a default or first bank.
+        its channel, so it is never stored in the per-channel cache. A receiving
+        account that HAS a saved entry gets that entry's answer, even when the
+        entry is no longer eligible (the payment is then held); only a payment
+        whose account has no entry at all may use the cash setting. Nothing here
+        falls back to a default or first bank.
         """
         if payment is not None and payment.collection_account_id:
-            bank_id = bank_for_receiving_account(
-                self.db,
-                self.organization_id,
-                payment.collection_account_id,
-                currency_code,
-            )
-            if bank_id is not None:
-                return bank_id
+            if has_map_entry(
+                self.db, self.organization_id, payment.collection_account_id
+            ):
+                return bank_for_receiving_account(
+                    self.db,
+                    self.organization_id,
+                    payment.collection_account_id,
+                    currency_code,
+                )
         if cash:
             return cash_bank(self.db, self.organization_id, currency_code)
         return None

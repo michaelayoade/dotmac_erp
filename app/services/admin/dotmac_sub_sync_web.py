@@ -46,6 +46,10 @@ _TIER_LABELS = {
 }
 
 
+_LISTING_REQUEST_SECONDS = 3.0
+_LISTING_TOTAL_SECONDS = 6.0
+
+
 class DotmacSubSyncWebService:
     """Web service for the dotmac_sub integration admin UI."""
 
@@ -158,8 +162,14 @@ class DotmacSubSyncWebService:
             config = DotmacSubConfig.for_org(db, org_id)
             if not config.is_configured():
                 return "not_configured", {}
+            # One short attempt, never the sync's 60 s x 3: a page a person is
+            # waiting on must open and save even when Sub is slow or down.
+            config.timeout = _LISTING_REQUEST_SECONDS
+            config.max_retries = 1
             with DotmacSubClient(config) as client:
-                accounts = client.get_collection_accounts()
+                accounts = client.get_collection_accounts(
+                    include_inactive=True, total_seconds=_LISTING_TOTAL_SECONDS
+                )
         except DotmacSubAuthenticationError:
             return "refused", {}
         except DotmacSubError:

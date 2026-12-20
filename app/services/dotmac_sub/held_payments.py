@@ -89,6 +89,8 @@ def latest_held_payments(db: Session, organization_id: UUID) -> HeldPayments:
             (e for e in (run.errors or []) if e.get("name") == HELD_PAYMENTS_ENTRY),
             None,
         )
+        if entry and entry.get("unknown"):
+            continue  # the feed broke in that run: its count says nothing
         rows = _rows(entry) if entry else ()
         return HeldPayments(
             rows=rows,
