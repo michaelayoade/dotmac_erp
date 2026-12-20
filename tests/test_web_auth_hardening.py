@@ -121,7 +121,7 @@ def _request(path: str, headers: list[tuple[bytes, bytes]] | None = None) -> Req
     )
 
 
-def test_login_keeps_absolute_same_host_next_and_drops_a_foreign_one():
+def test_login_reduces_absolute_same_host_next_and_drops_a_foreign_one():
     """Redirect sanitization is host-scoped, not scheme-scoped.
 
     This replaces the OIDC-specific version of the same assertion, deleted with
@@ -132,7 +132,7 @@ def test_login_keeps_absolute_same_host_next_and_drops_a_foreign_one():
 
     same_host = "http://testserver/finance/dashboard?tab=summary"
     kept = auth_web_service.login_response(_request("/login"), same_host, auth, db=None)
-    assert kept.context["next"] == same_host
+    assert kept.context["next"] == "/finance/dashboard?tab=summary"
 
     foreign = auth_web_service.login_response(
         _request("/login"), "https://evil.example.com/steal", auth, db=None

@@ -245,10 +245,17 @@
 {% block scripts %}
 <script>
 function loginForm() {
+    // Return path supplied by the server.
+    const serverNext = {{ next | tojson }};
+
     const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content');
     const csrfHeaders = csrfToken ? { 'X-CSRF-Token': csrfToken } : {};
 
     return {
+        nextUrl() {
+            return serverNext && serverNext !== '/' ? serverNext : '/dashboard';
+        },
+
         username: '',
         password: '',
         mfaCode: '',
@@ -320,9 +327,7 @@ function loginForm() {
             }
 
             // Redirect to intended destination or dashboard
-            const params = new URLSearchParams(window.location.search);
-            const next = params.get('next') || '/dashboard';
-            window.location.href = next;
+            window.location.href = this.nextUrl();
         },
 
         async verifyMfa() {
@@ -350,9 +355,7 @@ function loginForm() {
             }
 
             // Redirect to intended destination or dashboard
-            const params = new URLSearchParams(window.location.search);
-            const next = params.get('next') || '/dashboard';
-            window.location.href = next;
+            window.location.href = this.nextUrl();
         },
 
         resetMfa() {
