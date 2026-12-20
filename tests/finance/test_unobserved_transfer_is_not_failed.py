@@ -282,7 +282,8 @@ class TestUnreachableProviderIsNotAVerdict:
         assert intent.status is PaymentIntentStatus.INDETERMINATE
 
         # `reset_expense_payment_intent` looks the intent up itself.
-        db.scalar.return_value = intent
+        # It locks the claim first, then looks the intent up, once per call.
+        db.scalar.side_effect = [claim, intent, claim, intent]
 
         for force in (False, True):
             with pytest.raises(HTTPException) as excinfo:

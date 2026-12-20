@@ -184,6 +184,76 @@ class PaymentService:
         self.db.commit()
         self.db.refresh(intent)
 
+    # ------------------------------------------------------------------
+    # Lock order for expense payouts: claim row, then intent row, then the
+    # approver row. Every path that can start, settle or reopen a payout
+    # takes them in that order, so two of them can wait on each other only in
+    # one direction. The claim is the parent: it is the one row every payout
+    # attempt for a claim has in common, so holding it is what makes "is
+    # there already a live payout for this claim?" a question with one answer.
+    # ------------------------------------------------------------------
+
+    def _lock_expense_claim(self, claim_id: UUID) -> Any:
+        """Lock one of this organization's claims and read it fresh.
+
+        ``populate_existing`` matters as much as the lock: sessions here keep
+        loaded rows after commit, so without it a claim read before the wait
+        would still show the state from before the wait.
+        """
+        from app.models.expense.expense_claim import ExpenseClaim
+
+        return self.db.scalar(
+            select(ExpenseClaim)
+            .where(
+                ExpenseClaim.claim_id == coerce_uuid(claim_id),
+                ExpenseClaim.organization_id == self.organization_id,
+            )
+            .with_for_update(nowait=False)
+            .execution_options(populate_existing=True)
+        )
+
+    def _lock_claim_row(self, source_type: str | None, source_id: UUID | None) -> None:
+        """Take the claim row lock for an expense intent's source, without reading it.
+
+        Selects the key only, so nothing in the identity map is replaced.
+        Re-locking a row this transaction already holds is a no-op.
+        """
+        from app.models.expense.expense_claim import ExpenseClaim
+
+        if source_type != "EXPENSE_CLAIM" or source_id is None:
+            return
+        self.db.execute(
+            select(ExpenseClaim.claim_id)
+            .where(
+                ExpenseClaim.claim_id == source_id,
+                ExpenseClaim.organization_id == self.organization_id,
+            )
+            .with_for_update(nowait=False)
+        ).first()
+
+    def _find_expense_intent(
+        self,
+        claim_id: UUID,
+        statuses: list[PaymentIntentStatus],
+        *,
+        exclude_intent_id: UUID | None = None,
+    ) -> PaymentIntent | None:
+        """Newest outbound intent of a claim in one of ``statuses``, read fresh."""
+        stmt = select(PaymentIntent).where(
+            PaymentIntent.organization_id == self.organization_id,
+            PaymentIntent.direction == PaymentDirection.OUTBOUND,
+            PaymentIntent.source_type == "EXPENSE_CLAIM",
+            PaymentIntent.source_id == claim_id,
+            PaymentIntent.status.in_(statuses),
+        )
+        if exclude_intent_id is not None:
+            stmt = stmt.where(PaymentIntent.intent_id != exclude_intent_id)
+        return self.db.scalar(
+            stmt.order_by(PaymentIntent.created_at.desc())
+            .limit(1)
+            .execution_options(populate_existing=True)
+        )
+
     @staticmethod
     def get_intent_by_reference(
         db: Session,
@@ -785,18 +855,18 @@ class PaymentService:
         APPROVED but payout initiation could not complete. It marks the latest
         non-completed outbound expense intent as ABANDONED.
         """
-        from app.models.expense.expense_claim import ExpenseClaim, ExpenseClaimStatus
+        from app.models.expense.expense_claim import ExpenseClaimStatus
 
         claim_id = coerce_uuid(expense_claim_id)
 
-        claim = self.db.get(ExpenseClaim, claim_id)
+        # Claim row first, read fresh, so a payout that is starting or
+        # settling in another request is seen rather than raced.
+        claim = self._lock_expense_claim(claim_id)
         if not claim:
             raise HTTPException(
                 status_code=404,
                 detail=f"Expense claim {expense_claim_id} not found",
             )
-        if claim.organization_id != self.organization_id:
-            raise HTTPException(status_code=404, detail="Expense claim not found")
         if claim.status != ExpenseClaimStatus.APPROVED:
             raise HTTPException(
                 status_code=400,
@@ -809,12 +879,15 @@ class PaymentService:
         intent = self.db.scalar(
             select(PaymentIntent)
             .where(
+                PaymentIntent.organization_id == self.organization_id,
                 PaymentIntent.direction == PaymentDirection.OUTBOUND,
                 PaymentIntent.source_type == "EXPENSE_CLAIM",
                 PaymentIntent.source_id == claim_id,
             )
             .order_by(PaymentIntent.created_at.desc())
             .limit(1)
+            .with_for_update(nowait=False)
+            .execution_options(populate_existing=True)
         )
 
         if not intent:
@@ -939,22 +1012,26 @@ class PaymentService:
         Raises:
             HTTPException: If expense claim is not valid for payment
         """
-        from app.models.expense.expense_claim import ExpenseClaim, ExpenseClaimStatus
+        from app.models.expense.expense_claim import ExpenseClaimStatus
 
         claim_id = coerce_uuid(expense_claim_id)
         should_commit = False
 
-        # An unresolved payout blocks a new one, unconditionally and before
-        # anything else. This is deliberately NOT folded into `active_statuses`
-        # below: that branch expires a stale intent and lets a fresh one
-        # through, and an INDETERMINATE intent is precisely the one that must
-        # never be expired away — its money may already have left (ADR-0007).
-        unresolved_intent = self.db.scalar(
-            select(PaymentIntent).where(
-                PaymentIntent.source_type == "EXPENSE_CLAIM",
-                PaymentIntent.source_id == claim_id,
-                PaymentIntent.status == PaymentIntentStatus.INDETERMINATE,
+        # First step, before any decision: take the claim row lock and read the
+        # claim fresh. Every lookup below runs under it, so two requests for
+        # the same claim cannot both conclude that no payout exists yet.
+        claim = self._lock_expense_claim(claim_id)
+        if not claim:
+            raise HTTPException(
+                status_code=404, detail=f"Expense claim {expense_claim_id} not found"
             )
+
+        # An unresolved payout blocks a new one, unconditionally and before
+        # anything else. An INDETERMINATE intent is precisely the one that
+        # must never be expired away: its money may already have left
+        # (ADR-0007).
+        unresolved_intent = self._find_expense_intent(
+            claim_id, [PaymentIntentStatus.INDETERMINATE]
         )
         if unresolved_intent:
             raise HTTPException(
@@ -963,27 +1040,46 @@ class PaymentService:
                     "A previous payout for this claim has an unknown outcome "
                     f"(intent {unresolved_intent.intent_id}). It must be "
                     "resolved against Paystack before another payout can be "
-                    "created, otherwise this claim may be paid twice."
+                    "created."
                 ),
             )
 
-        # Check for existing active payment intent (idempotency check)
-        active_statuses = [
-            PaymentIntentStatus.PENDING,
-            PaymentIntentStatus.PROCESSING,
-        ]
-        existing_intent = self.db.scalar(
-            select(PaymentIntent).where(
-                PaymentIntent.source_type == "EXPENSE_CLAIM",
-                PaymentIntent.source_id == claim_id,
-                PaymentIntent.status.in_(active_statuses),
-            )
+        # A completed payout is final for the claim.
+        completed_intent = self._find_expense_intent(
+            claim_id, [PaymentIntentStatus.COMPLETED]
         )
+        if completed_intent:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "This claim already has a completed payout "
+                    f"(intent {completed_intent.intent_id})."
+                ),
+            )
 
+        # A PROCESSING intent has been sent to the provider: money may be in
+        # flight whatever its expires_at says, so it is returned, never
+        # expired into permission for another payout.
+        processing_intent = self._find_expense_intent(
+            claim_id, [PaymentIntentStatus.PROCESSING]
+        )
+        if processing_intent:
+            logger.info(
+                f"Returning existing payment intent {processing_intent.intent_id} for claim {claim_id}"
+            )
+            return processing_intent
+
+        # Only a PENDING intent that was never sent may expire.
+        existing_intent = self._find_expense_intent(
+            claim_id, [PaymentIntentStatus.PENDING]
+        )
         if existing_intent:
-            # Check if expired
             expires_at = existing_intent.expires_at
-            if expires_at and expires_at <= datetime.now(UTC):
+            if (
+                expires_at
+                and expires_at <= datetime.now(UTC)
+                and existing_intent.transfer_code is None
+            ):
                 # Mark as expired and allow new intent
                 existing_intent.status = PaymentIntentStatus.EXPIRED
                 self.db.flush()
@@ -1010,19 +1106,6 @@ class PaymentService:
                 status_code=400,
                 detail="Paystack transfers are not enabled",
             )
-
-        # Get expense claim with row-level lock to prevent race conditions
-        claim = self.db.scalar(
-            select(ExpenseClaim)
-            .where(ExpenseClaim.claim_id == claim_id)
-            .with_for_update(nowait=False)
-        )
-        if not claim:
-            raise HTTPException(
-                status_code=404, detail=f"Expense claim {expense_claim_id} not found"
-            )
-        if claim.organization_id != self.organization_id:
-            raise HTTPException(status_code=404, detail="Expense claim not found")
 
         # Validate claim is approved and ready for payment
         if claim.status != ExpenseClaimStatus.APPROVED:
@@ -1215,8 +1298,19 @@ class PaymentService:
         Raises:
             HTTPException: If transfer initiation fails
         """
-        from app.models.expense.expense_claim import ExpenseClaim, ExpenseClaimStatus
+        from app.models.expense.expense_claim import ExpenseClaimStatus
 
+        # Lock order is claim, then intent (see `_lock_expense_claim`). The
+        # claim is locked first and read fresh, so everything decided below
+        # sees what the previous holder of the lock left behind.
+        locked_claim = None
+        if (
+            isinstance(intent, PaymentIntent)
+            and intent.organization_id == self.organization_id
+            and intent.source_type == "EXPENSE_CLAIM"
+            and intent.source_id is not None
+        ):
+            locked_claim = self._lock_expense_claim(intent.source_id)
         if isinstance(intent, PaymentIntent):
             self.db.refresh(intent, with_for_update=True)
         if intent.organization_id != self.organization_id:
@@ -1257,14 +1351,8 @@ class PaymentService:
 
         # Lock the expense claim to prevent concurrent modifications
         # This prevents race conditions where claim is cancelled while transfer is in progress
-        locked_claim = self.db.scalar(
-            select(ExpenseClaim)
-            .where(
-                ExpenseClaim.claim_id == intent.source_id,
-                ExpenseClaim.organization_id == self.organization_id,
-            )
-            .with_for_update(nowait=False)
-        )
+        if locked_claim is None:
+            locked_claim = self._lock_expense_claim(intent.source_id)
         if locked_claim is None:
             raise HTTPException(
                 status_code=404,
@@ -1274,6 +1362,27 @@ class PaymentService:
             raise HTTPException(
                 status_code=400,
                 detail=f"Cannot initiate transfer - claim status is '{locked_claim.status.value}'",
+            )
+
+        # One live payout per claim: another outbound intent that was sent,
+        # whose outcome is unknown, or that completed, means this one must not
+        # start. Read fresh under the claim lock.
+        other_live = self._find_expense_intent(
+            locked_claim.claim_id,
+            [
+                PaymentIntentStatus.PROCESSING,
+                PaymentIntentStatus.INDETERMINATE,
+                PaymentIntentStatus.COMPLETED,
+            ],
+            exclude_intent_id=intent.intent_id,
+        )
+        if other_live is not None:
+            raise HTTPException(
+                status_code=409,
+                detail=(
+                    "Another payout for this claim is already in progress or "
+                    f"completed (intent {other_live.intent_id})."
+                ),
             )
 
         from app.services.expense.limit_service import ExpenseLimitService
@@ -1637,6 +1746,9 @@ class PaymentService:
         """
 
         from app.models.expense.expense_claim import ExpenseClaim
+
+        # Claim row first, then the intent (the order every payout path uses).
+        self._lock_claim_row(intent.source_type, intent.source_id)
 
         # Re-fetch intent with row-level lock to prevent race conditions
         # between webhook and manual polling
@@ -2030,6 +2142,8 @@ class PaymentService:
         """
         from app.models.expense.expense_claim import ExpenseClaim, ExpenseClaimStatus
 
+        self._lock_claim_row(intent.source_type, intent.source_id)
+
         intent.status = PaymentIntentStatus.FAILED
         intent.gateway_response = {
             "error": error_message,
@@ -2353,6 +2467,17 @@ class PaymentService:
         moved to COMPLETED. Writing the worker's view back over that is how a
         settled transfer gets re-posted to the ledger.
         """
+        # Claim row first (the order every payout path uses), found through an
+        # unlocked read of the intent's key columns; the intent is then locked
+        # and re-read below, so nothing decided here rests on the first read.
+        source = self.db.execute(
+            select(PaymentIntent.source_type, PaymentIntent.source_id).where(
+                PaymentIntent.intent_id == coerce_uuid(intent_id),
+                PaymentIntent.organization_id == self.organization_id,
+            )
+        ).first()
+        if source is not None and source[0] == "EXPENSE_CLAIM" and source[1]:
+            self._lock_claim_row(source[0], source[1])
         return self.db.scalars(
             select(PaymentIntent)
             .where(
@@ -2787,6 +2912,8 @@ class PaymentService:
             reason: Reason for reversal
         """
         from app.models.expense.expense_claim import ExpenseClaim, ExpenseClaimStatus
+
+        self._lock_claim_row(intent.source_type, intent.source_id)
 
         # Check if already processed
         if intent.status == PaymentIntentStatus.REVERSED:
