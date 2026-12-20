@@ -41,7 +41,6 @@ from app.models.person import Person
 from app.models.rbac import Permission, PersonRole, Role, RolePermission
 from app.services.expense.expense_posting_adapter import ExpensePostingAdapter
 from app.services.expense.expense_service import ExpenseService
-from app.services.finance.payments import webhook_service
 from app.services.finance.payments.payment_service import (
     TRANSFER_POLL_MAX_ATTEMPTS,
     PaymentService,
@@ -821,15 +820,6 @@ def test_the_reimbursement_page_shows_the_needs_finance_badge(ledger):
 # ---------------------------------------------------------------------------
 
 
-class _AcceptingSignature:
-    def __init__(self, _config: Any) -> None:
-        pass
-
-    def verify_webhook_signature(self, payload: bytes, signature: str) -> bool:
-        expected = hmac.new(b"wh_test", payload, hashlib.sha512).hexdigest()
-        return hmac.compare_digest(expected, signature)
-
-
 def _notice(world, event: str, data: dict[str, Any]):
     body = json.dumps({"event": event, "data": data}).encode()
     signature = hmac.new(b"wh_test", body, hashlib.sha512).hexdigest()
@@ -841,8 +831,7 @@ def _notice(world, event: str, data: dict[str, Any]):
     return _run_together(world, [job])[0]
 
 
-def test_the_notice_handler_settles_a_success_once_with_its_fee(ledger, monkeypatch):
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
+def test_the_notice_handler_settles_a_success_once_with_its_fee(ledger):
     world = ledger
     intent = _send(world)
     data = {
@@ -863,8 +852,7 @@ def test_the_notice_handler_settles_a_success_once_with_its_fee(ledger, monkeypa
     assert len(_journals(world)) == 2
 
 
-def test_the_notice_handler_flags_an_amount_that_differs(ledger, monkeypatch):
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
+def test_the_notice_handler_flags_an_amount_that_differs(ledger):
     world = ledger
     intent = _send(world)
     data = {
@@ -880,8 +868,7 @@ def test_the_notice_handler_flags_an_amount_that_differs(ledger, monkeypatch):
     assert _journals(world) == []
 
 
-def test_the_notice_handler_applies_a_return_after_a_payment(ledger, monkeypatch):
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
+def test_the_notice_handler_applies_a_return_after_a_payment(ledger):
     world = ledger
     first = _pay(world)
     data = {
@@ -1019,7 +1006,6 @@ def test_the_whole_lifecycle_runs_with_row_security_on(
 ):
     from sqlalchemy import event
 
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
     world = ledger
 
     @event.listens_for(Session, "after_begin")

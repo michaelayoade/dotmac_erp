@@ -34,7 +34,6 @@ from app.models.people.hr.employee import Employee
 from app.services.common.db_clash import is_db_clash
 from app.services.expense.expense_posting_adapter import ExpensePostingAdapter
 from app.services.expense.expense_service import ExpenseService
-from app.services.finance.payments import webhook_service
 from app.services.finance.payments.payment_service import PaymentService
 from app.services.finance.payments.webhook_service import WebhookService
 from tests.integration.test_expense_payout_ledger_pg import (  # noqa: F401
@@ -47,7 +46,6 @@ from tests.integration.test_expense_payout_recording_pg import (  # noqa: F401
     real_world as _real_world_fixture,
 )
 from tests.integration.test_expense_payout_review_pg import (
-    _AcceptingSignature,
     _ok,
 )
 from tests.integration.test_expense_payout_single_pg import (
@@ -67,7 +65,6 @@ FEE_KOBO = 5000
 
 @pytest.fixture
 def ledger(_ledger_fixture, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
     return _ledger_fixture
 
 
@@ -454,7 +451,6 @@ def test_a_clash_during_settlement_undoes_it_all_and_is_delivered_again(
     assert _journals(world) == []
 
     monkeypatch.undo()
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
     assert _ok(_run_together(world, [_success(world, reference, code)])[0]) == (
         "PROCESSED"
     )
@@ -494,7 +490,6 @@ def test_a_clash_during_a_return_undoes_it_all(ledger, monkeypatch, where):
     assert len(_webhooks(world, reference)) == 1  # only the success notice
 
     monkeypatch.undo()
-    monkeypatch.setattr(webhook_service, "PaystackClient", _AcceptingSignature)
     assert _ok(_run_together(world, [_return(world, reference, code)])[0]) == (
         "PROCESSED"
     )
