@@ -1503,23 +1503,22 @@ class ExpensePostingAdapter:
         )
 
     @staticmethod
-    def _mirror_lines(original_journal: Any, description: str) -> list[Any]:
+    def _mirror_line_values(original_journal: Any) -> list[dict[str, Any]]:
         """The original journal's own lines with debit and credit swapped."""
         return [
-            JournalLineInput(
-                account_id=line.account_id,
-                debit_amount=line.credit_amount,
-                credit_amount=line.debit_amount,
-                debit_amount_functional=line.credit_amount_functional,
-                credit_amount_functional=line.debit_amount_functional,
-                description=description,
-                currency_code=line.currency_code,
-                exchange_rate=line.exchange_rate,
-                business_unit_id=line.business_unit_id,
-                cost_center_id=line.cost_center_id,
-                project_id=line.project_id,
-                segment_id=line.segment_id,
-            )
+            {
+                "account_id": line.account_id,
+                "debit_amount": line.credit_amount,
+                "credit_amount": line.debit_amount,
+                "debit_amount_functional": line.credit_amount_functional,
+                "credit_amount_functional": line.debit_amount_functional,
+                "currency_code": line.currency_code,
+                "exchange_rate": line.exchange_rate,
+                "business_unit_id": line.business_unit_id,
+                "cost_center_id": line.cost_center_id,
+                "project_id": line.project_id,
+                "segment_id": line.segment_id,
+            }
             for line in sorted(original_journal.lines, key=lambda x: x.line_number)
             if line.debit_amount or line.credit_amount
         ]
@@ -1587,9 +1586,10 @@ class ExpensePostingAdapter:
                 success=False, message="Original journal is not posted"
             )
         user_id = user_id or original_journal.created_by_user_id
-        journal_lines = ExpensePostingAdapter._mirror_lines(
-            original_journal, f"Reversal: {claim.claim_number}"
-        )
+        journal_lines = [
+            JournalLineInput(description=f"Reversal: {claim.claim_number}", **values)
+            for values in ExpensePostingAdapter._mirror_line_values(original_journal)
+        ]
         if not journal_lines:
             return ExpensePostingResult(success=False, message="No amount to reverse")
         resolved_currency_code = (
@@ -1705,9 +1705,10 @@ class ExpensePostingAdapter:
                 success=False, message="Original journal is not posted"
             )
         user_id = user_id or original_journal.created_by_user_id
-        journal_lines = ExpensePostingAdapter._mirror_lines(
-            original_journal, f"Fee reversal: {reference}"
-        )
+        journal_lines = [
+            JournalLineInput(description=f"Fee reversal: {reference}", **values)
+            for values in ExpensePostingAdapter._mirror_line_values(original_journal)
+        ]
         if not journal_lines:
             return ExpensePostingResult(success=False, message="No fee to reverse")
         resolved_currency_code = original_journal.currency_code or (

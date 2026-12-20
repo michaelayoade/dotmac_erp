@@ -109,6 +109,7 @@ class FakeProvider:
         self.answer = "pending"
         self.delay = 0.4
         self.die_after_send = False
+        self.empty_code = False
         self.refuse_with: str | None = None
         self.verify_raises: set[str] = set()
         self.hold: threading.Event | None = None
@@ -146,7 +147,9 @@ class FakeProvider:
                 if refuse:
                     raise PaystackError(refuse, status_code=400)
                 record = SimpleNamespace(
-                    transfer_code=f"TRF_{uuid.uuid4().hex[:8]}",
+                    transfer_code=(
+                        "" if provider.empty_code else f"TRF_{uuid.uuid4().hex[:8]}"
+                    ),
                     status=answer,
                     reference=kw["reference"],
                     amount=kw["amount"],

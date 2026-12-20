@@ -3460,7 +3460,7 @@ class PaymentService:
                     result = ExpensePostingAdapter.post_expense_reimbursement_reversal(
                         db=self.db,
                         organization_id=self.organization_id,
-                        claim_id=intent.source_id,
+                        claim_id=cast(UUID, intent.source_id),
                         original_journal_id=original_uuid,
                         posting_date=reversed_at.date(),
                         posted_by_user_id=user_id,

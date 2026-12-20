@@ -640,3 +640,48 @@ def test_an_error_after_mark_paid_leaves_nothing_saved(module, fails):
 
     db.begin_nested.assert_called_once()
     assert savepoint.__exit__.call_args.args[0] is Boom
+
+
+def test_a_payout_matches_its_claim_only_on_amount_and_currency():
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.services.finance.payments.payment_service import PaymentService
+
+    intent = SimpleNamespace(amount=Decimal("5000.00"), currency_code="NGN")
+
+    def claim(amount, currency="NGN"):
+        return SimpleNamespace(net_payable_amount=amount, currency_code=currency)
+
+    match = PaymentService._intent_matches_claim
+    assert match(intent, claim(Decimal("5000")))
+    assert match(intent, claim(Decimal("5000.00"), None))
+    assert not match(intent, claim(Decimal("7000.00")))
+    assert not match(intent, claim(Decimal("5000.00"), "USD"))
+    assert not match(intent, claim(None))
+
+
+def test_the_providers_amount_and_currency_are_compared_when_stated():
+    from decimal import Decimal
+    from types import SimpleNamespace
+
+    from app.services.finance.payments.payment_service import PaymentService
+
+    intent = SimpleNamespace(amount=Decimal("5000.00"), currency_code="NGN")
+    match = PaymentService._provider_matches_intent
+    assert match(intent, 500000, "NGN")
+    assert match(intent, None, None)
+    assert not match(intent, 500001, "NGN")
+    assert not match(intent, 500000, "USD")
+
+
+def test_the_needs_finance_flag_is_read_from_either_mark():
+    from types import SimpleNamespace
+
+    from app.services.finance.payments.payment_service import PaymentService
+
+    flag = PaymentService.intent_needs_finance
+    assert flag(SimpleNamespace(gateway_response={"needs_finance": True}))
+    assert flag(SimpleNamespace(gateway_response={"reversal_needs_finance": True}))
+    assert not flag(SimpleNamespace(gateway_response={"reversal_needs_finance": False}))
+    assert not flag(SimpleNamespace(gateway_response=None))

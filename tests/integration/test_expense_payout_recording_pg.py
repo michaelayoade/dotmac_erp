@@ -570,6 +570,7 @@ def test_the_gate_lets_a_clearly_unknown_reference_through(real_world):
     first = _run_together(world, [_sub_call(world, uuid.uuid4())])[0]
     assert first.payment_status == "failed"
     world.provider.sent.clear()  # the provider has no record of it
+    _set_intents(world, transfer_code=None)  # and it never gave a code
     world.provider.answer = "pending"
     second = _run_together(world, [_sub_call(world, uuid.uuid4())])[0]
     assert not isinstance(second, BaseException), repr(second)
