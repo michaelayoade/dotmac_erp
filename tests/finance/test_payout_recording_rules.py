@@ -671,7 +671,10 @@ def test_the_providers_amount_and_currency_are_compared_when_stated():
     match = PaymentService._provider_matches_intent
     assert match(intent, 500000, "NGN")
     assert match(intent, None, None)
-    assert not match(intent, 500001, "NGN")
+    assert match(intent, 500005, "NGN")
+    assert match(intent, 499995, "NGN")
+    assert not match(intent, 500006, "NGN")
+    assert not match(intent, 499994, "NGN")
     assert not match(intent, 500000, "USD")
 
 
@@ -685,3 +688,28 @@ def test_the_needs_finance_flag_is_read_from_either_mark():
     assert flag(SimpleNamespace(gateway_response={"reversal_needs_finance": True}))
     assert not flag(SimpleNamespace(gateway_response={"reversal_needs_finance": False}))
     assert not flag(SimpleNamespace(gateway_response=None))
+
+
+def test_a_database_clash_is_found_through_the_whole_cause_chain():
+    import psycopg
+    from sqlalchemy.exc import OperationalError
+
+    from app.services.common.db_clash import is_db_clash
+
+    deadlock = OperationalError("s", {}, psycopg.errors.DeadlockDetected("x"))
+    replaced = RuntimeError("replaced")
+    replaced.__cause__ = deadlock
+    wrapped = ValueError("outer")
+    wrapped.__context__ = replaced
+
+    assert is_db_clash(deadlock)
+    assert is_db_clash(wrapped)
+    assert is_db_clash(OperationalError("s", {}, psycopg.errors.LockNotAvailable("x")))
+    assert is_db_clash(
+        OperationalError("s", {}, psycopg.errors.SerializationFailure("x"))
+    )
+    assert not is_db_clash(
+        OperationalError("s", {}, psycopg.errors.UniqueViolation("x"))
+    )
+    assert not is_db_clash(RuntimeError("plain"))
+    assert not is_db_clash(None)

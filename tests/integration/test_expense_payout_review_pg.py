@@ -40,6 +40,7 @@ from app.models.notification import Notification
 from app.models.person import Person
 from app.models.rbac import Permission, PersonRole, Role, RolePermission
 from app.services.expense.expense_posting_adapter import ExpensePostingAdapter
+from app.services.expense.expense_service import ExpenseService
 from app.services.finance.payments import webhook_service
 from app.services.finance.payments.payment_service import (
     TRANSFER_POLL_MAX_ATTEMPTS,
@@ -508,11 +509,12 @@ def _paid_step(world) -> ExpenseClaimActionStatus:
         )
 
 
-def test_a_new_payout_for_an_approved_claim_reopens_a_completed_paid_step(ledger):
+def test_a_completed_paid_step_on_an_approved_claim_is_reopened_by_the_settlement(
+    ledger,
+):
     world = ledger
     _mark_paid_step(world, ExpenseClaimActionStatus.COMPLETED)
     intent = _send(world)
-    assert _paid_step(world) == ExpenseClaimActionStatus.FAILED
     _ok(
         _job(
             world,
@@ -529,10 +531,14 @@ def test_a_new_payout_for_an_approved_claim_reopens_a_completed_paid_step(ledger
     assert claim.reimbursement_journal_id is not None
 
 
-def test_a_claim_still_approved_after_the_paid_step_is_flagged(ledger, error_log):
+def test_a_claim_still_approved_after_the_paid_step_is_flagged(
+    ledger, error_log, monkeypatch
+):
     world = ledger
     intent = _send(world)
-    _mark_paid_step(world, ExpenseClaimActionStatus.COMPLETED)
+    monkeypatch.setattr(
+        ExpenseService, "mark_paid", lambda self, org, claim_id, **_k: _claim(world)
+    )
     with error_log.capture():
         _ok(
             _job(
@@ -1053,3 +1059,275 @@ def _retry_all_or_none(world) -> bool:
         return all(svc.retry_unposted_reversal(i) for i in ids)
 
     return _ok(_run_together(world, [retry])[0])
+
+
+# ---------------------------------------------------------------------------
+# One tolerance for outgoing amounts
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("difference", [1, 5, -5])
+def test_a_provider_amount_within_the_tolerance_is_paid_and_posted_as_before(
+    ledger, difference
+):
+    world = ledger
+    intent = _send(world)
+    _age(world)
+    record = world.provider.sent[intent.paystack_reference]
+    record.status = "success"
+    record.amount = 500000 + difference
+    _poll(world, intent.intent_id)
+    (row,) = _intents(world)
+    assert row.status == S.COMPLETED
+    assert "needs_finance" not in row.gateway_response
+    assert _claim(world).status == ExpenseClaimStatus.PAID
+    assert _net(world)["payable"] == AMOUNT  # the claim's own amount is posted
+
+
+@pytest.mark.parametrize("difference", [6, -6])
+def test_a_provider_amount_beyond_the_tolerance_is_flagged(ledger, difference):
+    world = ledger
+    intent = _send(world)
+    _age(world)
+    record = world.provider.sent[intent.paystack_reference]
+    record.status = "success"
+    record.amount = 500000 + difference
+    _poll(world, intent.intent_id)
+    (row,) = _intents(world)
+    assert row.gateway_response["needs_finance"] is True
+    assert _claim(world).status == ExpenseClaimStatus.APPROVED
+
+
+def test_the_gate_accepts_the_same_tolerance(ledger):
+    world = ledger
+    old = _send(world)
+    _update_intents(world, status=S.FAILED)
+    record = world.provider.sent[old.paystack_reference]
+    record.status = "success"
+    record.amount = 500003
+    refused = _run_together(world, [_sub_call(world, uuid.uuid4())])[0]
+    assert isinstance(refused, HTTPException)
+    (row,) = _intents(world)
+    assert row.status == S.COMPLETED
+    assert "needs_finance" not in row.gateway_response
+    assert _claim(world).status == ExpenseClaimStatus.PAID
+
+
+# ---------------------------------------------------------------------------
+# A completed paid step never traps an approved claim
+# ---------------------------------------------------------------------------
+
+
+def test_a_success_found_by_the_gate_pays_a_claim_with_a_completed_paid_step(ledger):
+    world = ledger
+    old = _send(world)
+    _update_intents(world, status=S.FAILED)
+    world.provider.sent[old.paystack_reference].status = "success"
+    _mark_paid_step(world, ExpenseClaimActionStatus.COMPLETED)
+    refused = _run_together(world, [_sub_call(world, uuid.uuid4())])[0]
+    assert isinstance(refused, HTTPException)
+    assert _claim(world).status == ExpenseClaimStatus.PAID
+    assert _claim(world).reimbursement_journal_id is not None
+
+
+def test_marking_paid_by_hand_works_with_a_completed_paid_step(ledger):
+    world = ledger
+    _mark_paid_step(world, ExpenseClaimActionStatus.COMPLETED)
+
+    def mark(db: Session) -> Any:
+        return ExpenseService(db).mark_paid(
+            world.org_id,
+            world.claim_id,
+            payment_reference="MANUAL-REF-001",
+            skip_budget_check=True,
+        )
+
+    _ok(_run_together(world, [mark])[0])
+    claim = _claim(world)
+    assert claim.status == ExpenseClaimStatus.PAID
+    assert claim.payment_reference == "MANUAL-REF-001"
+
+
+# ---------------------------------------------------------------------------
+# Announcements
+# ---------------------------------------------------------------------------
+
+
+def _flag_amount_problem(world) -> PaymentIntent:
+    intent = _send(world)
+    _update_claim(world, net_payable_amount=Decimal("7000.00"))
+    _ok(
+        _job(
+            world,
+            lambda svc: svc.process_successful_transfer(
+                svc.get_intent_by_id(intent.intent_id),
+                datetime.now(UTC),
+                {"event": "transfer.success"},
+            ),
+        )
+    )
+    return next(i for i in _intents(world) if i.intent_id == intent.intent_id)
+
+
+def test_nobody_told_means_no_announced_mark_and_a_later_run_tells_them(
+    ledger, finance_people
+):
+    world = ledger
+    _sql(
+        world, sa.delete(PersonRole).where(PersonRole.role_id == finance_people["role"])
+    )
+    row = _flag_amount_problem(world)
+    assert "needs_finance_notified" not in row.gateway_response
+    assert _notifications(world) == []
+
+    _sql(
+        world,
+        sa.insert(PersonRole).values(
+            id=uuid.uuid4(),
+            person_id=finance_people["one"],
+            role_id=finance_people["role"],
+        ),
+    )
+    _ok(
+        _job(
+            world,
+            lambda svc: svc.process_successful_transfer(
+                svc.get_intent_by_id(row.intent_id),
+                datetime.now(UTC),
+                {"event": "again"},
+            ),
+        )
+    )
+    # A settled payout is not settled again, so nothing new is announced here;
+    # the announcement is made when the flag is next raised for it.
+    assert _notifications(world) == []
+
+
+def test_the_amount_problem_and_the_reversal_problem_are_announced_separately(
+    ledger, finance_people
+):
+    world = ledger
+    row = _flag_amount_problem(world)
+    assert row.gateway_response["needs_finance_notified"] is True
+    first = len(_notifications(world))
+    assert first == 2
+
+    # The same payout later has an unposted reversal.
+    def raise_reversal(svc):
+        intent = svc.get_intent_by_id(row.intent_id)
+        intent.gateway_response = {
+            **intent.gateway_response,
+            "reversal_needs_finance": True,
+        }
+        svc._notify_needs_finance(intent, "reversal_needs_finance_notified")
+
+    _ok(_job(world, raise_reversal))
+    (after,) = _intents(world)
+    assert after.gateway_response["reversal_needs_finance_notified"] is True
+    assert len(_notifications(world)) == first * 2
+
+
+# ---------------------------------------------------------------------------
+# The badge follows the open problem
+# ---------------------------------------------------------------------------
+
+
+def _badge(world) -> bool:
+    from app.services.finance.payments.web import PaymentWebService
+
+    def context(db: Session) -> dict:
+        return PaymentWebService.reimburse_expense_context(
+            db, world.org_id, str(world.claim_id)
+        )["context"]
+
+    return _ok(_run_together(world, [context])[0])["needs_finance"]
+
+
+def test_the_badge_goes_when_the_claim_is_paid_by_that_payout(ledger):
+    world = ledger
+    row = _flag_amount_problem(world)
+    assert _badge(world) is True
+    _update_claim(world, net_payable_amount=Decimal("5000.00"))
+
+    def mark(db: Session) -> Any:
+        return ExpenseService(db).mark_paid(
+            world.org_id,
+            world.claim_id,
+            payment_reference=row.paystack_reference,
+            skip_budget_check=True,
+        )
+
+    _ok(_run_together(world, [mark])[0])
+    assert _badge(world) is False
+
+
+def test_the_badge_shows_for_an_older_payout_too(ledger):
+    from tests.integration.test_expense_payout_single_pg import _fill
+
+    world = ledger
+    _flag_amount_problem(world)
+    _update_claim(world, net_payable_amount=Decimal("5000.00"))
+    with world.sessions() as db:
+        _bypass(db)
+        db.add(
+            _fill(
+                PaymentIntent,
+                organization_id=world.org_id,
+                paystack_reference=f"EXP-NEWER-{uuid.uuid4().hex[:8]}",
+                direction="OUTBOUND",
+                source_type="EXPENSE_CLAIM",
+                source_id=world.claim_id,
+                amount=Decimal("5000.00"),
+                currency_code="NGN",
+                email="payee@example.test",
+                status=S.FAILED,
+                created_at=datetime.now(UTC) + timedelta(hours=1),
+                intent_metadata={},
+            )
+        )
+        db.commit()
+    assert _badge(world) is True
+
+
+def test_the_badge_for_a_reversal_goes_once_it_is_posted(ledger):
+    world = ledger
+    first = _pay(world, fee=False)
+    _sql(
+        world,
+        sa.update(JournalEntry)
+        .where(JournalEntry.journal_entry_id == _claim(world).reimbursement_journal_id)
+        .values(status=JournalStatus.DRAFT),
+    )
+    _return(world, first.intent_id)
+    assert _badge(world) is True
+    _sql(
+        world,
+        sa.update(JournalEntry)
+        .where(JournalEntry.organization_id == world.org_id)
+        .values(status=JournalStatus.POSTED),
+    )
+    _retry_all(world)
+    assert _badge(world) is False
+
+
+# ---------------------------------------------------------------------------
+# A reversal prepared by hand is not posted twice
+# ---------------------------------------------------------------------------
+
+
+def test_a_prepared_reversal_stops_the_return_from_posting_its_own(ledger):
+    world = ledger
+    first = _pay(world, fee=False)
+    original = _claim(world).reimbursement_journal_id
+    _sql(
+        world,
+        sa.update(JournalEntry)
+        .where(JournalEntry.journal_entry_id == original)
+        .values(reversal_journal_id=uuid.uuid4()),
+    )
+    before = len(_journals(world))
+    _return(world, first.intent_id)
+    assert len(_journals(world)) == before
+    (row,) = _intents(world)
+    assert row.gateway_response["reversal_posting_pending"] is True
+    assert row.gateway_response["reversal_needs_finance"] is True
