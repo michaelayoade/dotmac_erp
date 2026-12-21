@@ -130,8 +130,20 @@ class SubReceivingAccountsWebService:
             value = posted.get(CASH_FIELD)
             posted_cash = value if isinstance(value, str) else None
 
+        posted_was = {
+            key[len(ORIGINAL_FIELD_PREFIX) :]: value
+            for key, value in (posted or {}).items()
+            if key.startswith(ORIGINAL_FIELD_PREFIX) and isinstance(value, str)
+        }
+
         def chosen(account_id: str) -> str:
-            return posted_rows.get(account_id, saved.get(account_id, ""))
+            now = saved.get(account_id, "")
+            # Someone else changed this row since the page was opened: show
+            # their value, not the refused choice, so saving again cannot
+            # overwrite it unseen.
+            if account_id in posted_was and posted_was[account_id] != now:
+                return now
+            return posted_rows.get(account_id, now)
 
         rows: list[dict[str, Any]] = []
         for account_id, account in sorted(
@@ -172,7 +184,13 @@ class SubReceivingAccountsWebService:
                     "selected": chosen(account_id),
                 }
             )
-        cash_selected = cash_saved if posted_cash is None else posted_cash
+        was_cash = (posted or {}).get(CASH_ORIGINAL_FIELD)
+        if posted_cash is None or (
+            isinstance(was_cash, str) and was_cash != cash_saved
+        ):
+            cash_selected = cash_saved
+        else:
+            cash_selected = posted_cash
         return {
             "sub_status": listing.status,
             "sub_status_text": _STATUS_TEXT.get(listing.status, ""),

@@ -674,8 +674,9 @@ class DomainSettings(ListResponseMixin):
         """Create or update one setting.
 
         ``commit=False`` only flushes, so a caller can write several settings
-        in one transaction; it then owns the commit and the cache invalidation
-        (``invalidate_setting_cache``) after it.
+        in one transaction; it then owns the commit, the cache invalidation
+        (``invalidate_setting_cache``) and the audit log line
+        (``_log_setting_change``) after it.
         """
         if not self.domain:
             raise HTTPException(status_code=400, detail="Setting domain is required")

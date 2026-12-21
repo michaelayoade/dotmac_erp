@@ -142,7 +142,11 @@ def save_receiving_accounts(
     example accounts seen on held payments) is refused rather than stored
     unchecked.
     """
-    from app.services.domain_settings import _lock_setting_identity, payments_settings
+    from app.services.domain_settings import (
+        _lock_setting_identity,
+        _log_setting_change,
+        payments_settings,
+    )
 
     errors: list[str] = []
     if len(choice.rows) > _MAX_ENTRIES:
@@ -256,4 +260,12 @@ def save_receiving_accounts(
         for key in changed:
             invalidate_setting_cache(
                 SettingDomain.payments, key, organization_id=organization_id
+            )
+            # The audit line a normal settings save writes (commit=False skips
+            # it). Counts only: the value is a bank account id, not a secret.
+            _log_setting_change(
+                action="UPDATE",
+                domain=SettingDomain.payments,
+                key=key,
+                new_value=merged if key == MAP_SETTING_KEY else cash_value,
             )

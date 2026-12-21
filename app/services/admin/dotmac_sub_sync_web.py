@@ -167,6 +167,9 @@ class DotmacSubSyncWebService:
             config.timeout = _LISTING_REQUEST_SECONDS
             config.max_retries = 1
             with DotmacSubClient(config) as client:
+                # A 429 must not hold this page past its total: no Retry-After
+                # wait (this instance only; the sync client keeps its own cap).
+                client._RETRY_AFTER_CAP = 0.0
                 accounts = client.get_collection_accounts(
                     include_inactive=True, total_seconds=_LISTING_TOTAL_SECONDS
                 )

@@ -793,3 +793,44 @@ def test_m3_map_and_cash_are_saved_together(world, sub):
     assert run.read(lambda db: ra.read_cash_bank(db, world.org_a)) == str(
         world.banks.cash
     )
+
+
+@pytest.mark.parametrize("names_load", [True, False])
+def test_n1_a_rule_receipt_needs_a_correction_whether_or_not_names_load(
+    world, names_load
+):
+    from app.models.domain_settings import SettingValueType
+    from app.schemas.settings import DomainSettingUpdate
+    from app.services.domain_settings import payments_settings
+
+    def set_paystack_bank(bank):
+        with world.admin() as db:
+            with tenant_scope_for_session(db, world.org_a):
+                payments_settings.upsert_by_key(
+                    db,
+                    "paystack_collection_bank_account_id",
+                    DomainSettingUpdate(
+                        value_type=SettingValueType.string, value_text=str(bank)
+                    ),
+                    organization_id=world.org_a,
+                )
+
+    sub = _paystack_world(world, channels=[{"id": "ch-ps", "name": "Paystack"}])
+    run = Run(world, sub)
+    set_paystack_bank(world.banks.main)
+    run.sync()
+    assert _receipts(world)["pay-ps"][0] == world.banks.main
+
+    set_paystack_bank(world.banks.cash)
+    sub.channels = [{"id": "ch-ps", "name": "Paystack"}] if names_load else None
+    _refunded(sub)
+    sub.payments[0] = PaymentRecord(
+        **{**sub.payments[0].__dict__, "collection_account_id": SUB_ACCOUNT}
+    )
+    result, _ = run.sync()
+    if names_load:
+        assert result.updated == 0 and len(result.errors) == 1
+        assert "correction" in str(result.errors).lower()
+    else:
+        assert result.updated == 0 and result.errors  # held, never reposted
+    assert _receipts(world)["pay-ps"][0] == world.banks.main

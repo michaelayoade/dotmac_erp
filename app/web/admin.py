@@ -1904,7 +1904,7 @@ async def admin_settings_paystack_update(
 
 
 @router.get("/settings/payments/sub-receiving-accounts", response_class=HTMLResponse)
-async def admin_settings_sub_receiving_accounts(
+def admin_settings_sub_receiving_accounts(
     request: Request,
     db: Session = Depends(get_db),
     auth: WebAuthContext = Depends(optional_web_auth),
@@ -1913,11 +1913,7 @@ async def admin_settings_sub_receiving_accounts(
     context = _admin_base_context(request, auth, "Sub Receiving Accounts", db)
     if auth and auth.organization_id:
         context.update(
-            await run_in_threadpool(
-                sub_receiving_accounts_web_service.page_context,
-                db,
-                auth.organization_id,
-            )
+            sub_receiving_accounts_web_service.page_context(db, auth.organization_id)
         )
     return templates.TemplateResponse(
         request, "admin/settings/sub_receiving_accounts.html", context

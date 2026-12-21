@@ -133,11 +133,13 @@ class BankMappingMixin:
     ) -> bool:
         """True when no name rule and no statement evidence decides this payment.
 
-        Such a payment's bank came from Finance's saved settings (or could not
-        be told), so an already posted receipt keeps the bank it was posted to.
+        Such a payment's bank came from Finance's saved settings, so an already
+        posted receipt keeps the bank it was posted to. An unknown channel name
+        is not that: a name rule may apply, so the guard must not depend on
+        whether the channel list loaded.
         """
         route = self._route_bank_account(channel_id, currency_code, payment=payment)
-        return route[1] in {"settings", "unknown"}
+        return route[1] == "settings"
 
     def _route_bank_account(
         self,

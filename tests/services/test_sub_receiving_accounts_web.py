@@ -486,7 +486,7 @@ def test_listing_is_one_short_attempt_including_inactive_accounts(monkeypatch):
     assert kwargs["include_inactive"] is True and kwargs["total_seconds"] <= 10
 
 
-def test_both_pages_run_their_blocking_work_off_the_event_loop(monkeypatch):
+def test_both_routes_keep_blocking_work_off_the_event_loop(monkeypatch):
     seen = []
 
     async def fake_threadpool(func, *args, **kwargs):
@@ -501,12 +501,14 @@ def test_both_pages_run_their_blocking_work_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(
         admin_routes.templates, "TemplateResponse", lambda *a, **k: "page"
     )
+    # The GET route is a plain function: FastAPI runs it in its own thread.
+    assert not asyncio.iscoroutinefunction(route("GET").endpoint)
     request = request_for("GET")
-    asyncio.run(route("GET").endpoint(request=request, db=MagicMock(), auth=auth()))
+    route("GET").endpoint(request=request, db=MagicMock(), auth=auth())
     post = request_for()
     post.state.csrf_form = FormData([])
     asyncio.run(route("POST").endpoint(request=post, db=MagicMock(), auth=auth()))
-    assert len(seen) == 2
+    assert len(seen) == 1  # the save
 
 
 def test_accounts_seen_on_held_payments_get_a_row_even_if_sub_does_not_list_them(
@@ -610,3 +612,50 @@ def test_an_unknown_run_does_not_hide_the_count(monkeypatch):
     broken.record_held_payments([], unknown=True)
     runs = [broken, history(["payments"], held=ROWS, minute=3)]
     assert latest(monkeypatch, runs).total == 3
+
+
+def test_a_429_never_holds_the_page_for_retry_after(monkeypatch):
+    import app.services.dotmac_sub as sub_package
+
+    caps = []
+
+    class Client:
+        _RETRY_AFTER_CAP = 60.0
+
+        def __init__(self, config):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def get_collection_accounts(self, **kwargs):
+            caps.append(self._RETRY_AFTER_CAP)
+            return []
+
+    config = SimpleNamespace(is_configured=lambda: True, timeout=60.0, max_retries=3)
+    monkeypatch.setattr(
+        sub_package.DotmacSubConfig, "for_org", classmethod(lambda cls, db, org: config)
+    )
+    monkeypatch.setattr(sub_package, "DotmacSubClient", Client)
+    web.load_sub_accounts(MagicMock(), ORG)
+    assert caps == [0.0] and Client._RETRY_AFTER_CAP == 60.0  # this instance only
+
+
+def test_after_a_conflict_the_other_persons_value_is_selected(world):
+    world.saved = {ACCOUNT: BANK}
+    world.cash = BANK
+    posted = {
+        "receiving__" + ACCOUNT: OTHER_BANK,
+        "was__" + ACCOUNT: "",  # the page showed it empty; someone saved BANK
+        "cash_bank_account_id": OTHER_BANK,
+        "was_cash_bank_account_id": "",
+    }
+    context = web.sub_receiving_accounts_web_service.page_context(
+        MagicMock(), ORG, listing=world.listing, posted=posted
+    )
+    assert context["rows"][0]["selected"] == BANK
+    assert context["rows"][0]["original"] == BANK
+    assert context["cash_selected"] == BANK
