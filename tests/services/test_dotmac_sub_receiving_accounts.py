@@ -1137,3 +1137,27 @@ def test_collection_account_parser_has_no_account_number_handling():
     from app.services.dotmac_sub import client as module
 
     assert "account_number" not in inspect.getsource(module._parse_collection_account)
+
+
+def test_unknown_name_posted_receipt_is_not_treated_as_settings_routed():
+    """N1: a Paystack-rule receipt must raise the correction error whether or
+    not the channel list loaded."""
+    service = resolver("Paystack")
+    service._payment_channel_names = {}  # list failed
+    assert (
+        service._bank_chosen_by_settings("channel", "NGN", payment=payment()) is False
+    )
+
+
+def test_saving_logs_each_changed_key_after_the_commit(monkeypatch):
+    from app.services import domain_settings
+
+    logged = []
+    monkeypatch.setattr(
+        domain_settings, "_log_setting_change", lambda **kw: logged.append(kw["key"])
+    )
+    world = SaveWorld(monkeypatch)
+    world.save(
+        {ACCOUNT_A: str(uuid4())}, cash=str(uuid4()), listed=[sub_account(ACCOUNT_A)]
+    )
+    assert logged == [ra.MAP_SETTING_KEY, ra.CASH_SETTING_KEY]
