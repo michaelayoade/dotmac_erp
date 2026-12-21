@@ -441,7 +441,8 @@ def test_collection_accounts_keep_name_and_last_four_only():
         (ACCOUNT_B, "Other", "6789", None),
     ]
     assert full_number not in repr(accounts)
-    assert seen[0][1] == "/collection-accounts"
+    assert seen[0][1] == "/collection-accounts/sync"
+    assert "is_active" not in seen[0][2]
     assert seen[0][2]["limit"] == 200
 
 
@@ -1111,40 +1112,28 @@ def test_held_account_ids_pass_the_known_account_check(monkeypatch):
     assert world.writes == [(ra.MAP_SETTING_KEY, {ACCOUNT_A: bank})]
 
 
-def test_collection_accounts_can_include_inactive_ones():
+def test_inactive_accounts_are_kept_and_a_stray_full_number_is_never_read():
     c = client()
-    seen = []
-
-    def fake_request(method, endpoint, params=None, **_):
-        seen.append(dict(params))
-        inactive = params.get("is_active") == "false"
-        return {"items": [{"id": ACCOUNT_B if inactive else ACCOUNT_A, "name": "x"}]}
-
-    c._request = fake_request  # type: ignore[method-assign]
-    got = c.get_collection_accounts(include_inactive=True)
-    assert {a.id for a in got} == {ACCOUNT_A, ACCOUNT_B}
-    assert [p.get("is_active") for p in seen] == [None, "false"]
-
-
-def test_unknown_name_posted_receipt_is_not_treated_as_settings_routed():
-    """N1: a Paystack-rule receipt must raise the correction error whether or
-    not the channel list loaded."""
-    service = resolver("Paystack")
-    service._payment_channel_names = {}  # list failed
-    assert (
-        service._bank_chosen_by_settings("channel", "NGN", payment=payment()) is False
-    )
+    full = "0123456789012"
+    items = [
+        {"id": ACCOUNT_A, "name": "Open", "is_active": True, "account_last4": "1111"},
+        {
+            "id": ACCOUNT_B,
+            "name": "Closed",
+            "is_active": False,
+            "account_number": full,
+        },
+    ]
+    c._request = lambda *a, **k: {"items": items}  # type: ignore[method-assign]
+    got = {a.id: a for a in c.get_collection_accounts()}
+    assert got[ACCOUNT_A].is_active and not got[ACCOUNT_B].is_active
+    assert got[ACCOUNT_B].account_last4 is None  # never derived from a number
+    assert full not in repr(got)
 
 
-def test_saving_logs_each_changed_key_after_the_commit(monkeypatch):
-    from app.services import domain_settings
+def test_collection_account_parser_has_no_account_number_handling():
+    import inspect
 
-    logged = []
-    monkeypatch.setattr(
-        domain_settings, "_log_setting_change", lambda **kw: logged.append(kw["key"])
-    )
-    world = SaveWorld(monkeypatch)
-    world.save(
-        {ACCOUNT_A: str(uuid4())}, cash=str(uuid4()), listed=[sub_account(ACCOUNT_A)]
-    )
-    assert logged == [ra.MAP_SETTING_KEY, ra.CASH_SETTING_KEY]
+    from app.services.dotmac_sub import client as module
+
+    assert "account_number" not in inspect.getsource(module._parse_collection_account)

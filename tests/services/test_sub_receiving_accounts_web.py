@@ -21,6 +21,7 @@ from app.services.dotmac_sub import held_payments
 from app.services.dotmac_sub.client import (
     CollectionAccountRecord,
     DotmacSubAuthenticationError,
+    DotmacSubAuthorizationError,
     DotmacSubError,
 )
 from app.services.dotmac_sub.held_payments import HeldPaymentRow, HeldPayments
@@ -135,6 +136,7 @@ def test_listing_ok(monkeypatch):
     [
         ({"configured": False}, "not_configured"),
         ({"error": DotmacSubAuthenticationError("no", status_code=401)}, "refused"),
+        ({"error": DotmacSubAuthorizationError("no", status_code=403)}, "refused"),
         ({"error": DotmacSubError("down")}, "unreachable"),
         ({"error": OSError("boom")}, "unreachable"),
     ],
@@ -483,7 +485,7 @@ def test_listing_is_one_short_attempt_including_inactive_accounts(monkeypatch):
     listing_with(monkeypatch, accounts=[sub_account()])
     config, kwargs = calls[0]
     assert config["max_retries"] == 1 and config["timeout"] <= 5
-    assert kwargs["include_inactive"] is True and kwargs["total_seconds"] <= 10
+    assert "include_inactive" not in kwargs and kwargs["total_seconds"] <= 10
 
 
 def test_both_routes_keep_blocking_work_off_the_event_loop(monkeypatch):

@@ -2629,30 +2629,24 @@ class DotmacSubClient:
         yield from self._sync_paginate("/payment-channels/sync")
 
     def get_collection_accounts(
-        self,
-        *,
-        include_inactive: bool = False,
-        total_seconds: float | None = None,
+        self, *, total_seconds: float | None = None
     ) -> list[CollectionAccountRecord]:
-        """Sub's receiving accounts, name and last 4 digits only.
+        """Sub's receiving accounts from its narrow sync list, inactive included.
 
-        Paged at Sub's maximum page size of 200. Anything but a list of
-        well-formed accounts is dropped; the full account number never leaves
-        this method. Sub lists only active accounts unless asked, so
-        ``include_inactive`` also reads the inactive ones. ``total_seconds``
-        bounds the whole read (checked between requests).
+        Reads ``/collection-accounts/sync`` (envelope ``items``, limit at most
+        200), with no ``is_active`` filter. Only name, bank name, currency, the
+        active flag and ``account_last4`` are kept; nothing else is parsed, so a
+        full account number can never be read. ``total_seconds`` bounds the
+        whole read (checked between items).
         """
         deadline = None if total_seconds is None else time.monotonic() + total_seconds
         accounts: dict[str, CollectionAccountRecord] = {}
-        for params in [None, {"is_active": "false"}] if include_inactive else [None]:
-            for item in self._paginate(
-                "/collection-accounts", params=params, page_size=200
-            ):
-                record = _parse_collection_account(item)
-                if record is not None:
-                    accounts[record.id] = record
-                if deadline is not None and time.monotonic() > deadline:
-                    raise DotmacSubError("Reading receiving accounts took too long")
+        for item in self._paginate("/collection-accounts/sync", page_size=200):
+            record = _parse_collection_account(item)
+            if record is not None:
+                accounts[record.id] = record
+            if deadline is not None and time.monotonic() > deadline:
+                raise DotmacSubError("Reading receiving accounts took too long")
         return list(accounts.values())
 
     def test_connection(self) -> bool:
