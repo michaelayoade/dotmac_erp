@@ -523,6 +523,14 @@ def test_the_proof_runs_with_row_security_on(world, sub):
     # Without the tenant setting the same role sees nothing: row security is on.
     with world.sessions() as db:
         db._receiving_probe = True
+        # Clear any tenant or bypass value another test left on this connection.
+        db.execute(
+            text(
+                "SELECT set_config('app.current_organization_id', '', true), "
+                "set_config('app.current_tenant', '', true), "
+                "set_config('app.bypass_rls', 'false', true)"
+            )
+        )
         assert db.scalar(select(func.count(Customer.customer_id))) == 0
 
 
