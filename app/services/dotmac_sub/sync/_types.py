@@ -26,6 +26,12 @@ class SyncResult:
     errors: list[str] = field(default_factory=list)
     confirmations: list[SyncConfirmation] = field(default_factory=list)
     message: str = ""
+    # Payments refused for lack of a receiving bank account, grouped by channel
+    # and receiving account: [{"channel", "channel_id", "receiving_account",
+    # "receiving_account_id", "count"}]. Counts only; no customer or amount.
+    held: list[dict[str, Any]] = field(default_factory=list)
+    # The payments feed failed part way, so ``held`` is incomplete.
+    held_unknown: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {

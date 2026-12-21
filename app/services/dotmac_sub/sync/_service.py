@@ -152,6 +152,9 @@ class DotmacSubSyncService(
         self, payment_id: str, created_by_user_id: UUID | None = None
     ) -> SyncResult:
         result = SyncResult(success=True, entity_type="payments")
+        # Name rules need the channel names; without them a webhook payment
+        # would wait for the next scheduled sync to be routed.
+        self._load_payment_channels()
         pay = self.client.get_payment(payment_id)
         self._sync_single_payment(pay, result, created_by_user_id, skip_unchanged=False)
         self.db.flush()

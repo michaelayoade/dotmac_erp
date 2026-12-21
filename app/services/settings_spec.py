@@ -674,6 +674,26 @@ SETTINGS_SPECS: list[SettingSpec] = [
         value_type=SettingValueType.string,
         default=None,
     ),
+    # Sub receiving account id -> v1 bank account id, for Sub payments whose
+    # channel name has no bank rule. Identifies organization-owned accounts,
+    # so it never inherits from a less specific scope.
+    SettingSpec(
+        domain=SettingDomain.payments,
+        key="sub_receiving_account_bank_map",
+        env_var=None,
+        value_type=SettingValueType.json,
+        default=None,
+        inherits=False,
+    ),
+    # Bank account UUID that receives Sub cash payments
+    SettingSpec(
+        domain=SettingDomain.payments,
+        key="sub_cash_bank_account_id",
+        env_var=None,
+        value_type=SettingValueType.string,
+        default=None,
+        inherits=False,
+    ),
     # Bank account UUID used as source for Paystack transfers (payouts)
     SettingSpec(
         domain=SettingDomain.payments,

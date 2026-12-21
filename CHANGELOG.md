@@ -23,6 +23,11 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   Sub material support remains available through `/sync/sub/material-requests`.
 
 ### Fixed
+- Dotmac Sub payments in a channel with no bank rule (for example bank transfer
+  or cash) are now routed to the v1 bank account Finance chooses per Sub
+  receiving account, and one for cash, on a new Sub Receiving Accounts settings
+  page; payments still held for lack of an account are counted by channel and
+  receiving account on that page and on the Sub sync dashboard.
 - Expense routes no longer depend on an optional seed script having run; normal
   Alembic deployment now provisions the declared catalogue and baseline roles.
 - Authored Expense role bundles are now validated at application startup, so an

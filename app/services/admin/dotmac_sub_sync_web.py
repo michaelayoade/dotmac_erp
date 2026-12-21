@@ -24,6 +24,12 @@ from app.models.sync import (
     SyncHistory,
     SyncJobStatus,
 )
+from app.services.dotmac_sub.client import (
+    CollectionAccountRecord,
+    DotmacSubAuthenticationError,
+    DotmacSubError,
+)
+from app.services.dotmac_sub.held_payments import latest_held_payments
 from app.services.integration_config import IntegrationConfigService
 from app.templates import templates
 from app.web.deps import WebAuthContext, brand_context, org_brand_context
@@ -38,6 +44,10 @@ _TIER_LABELS = {
     "invoices_reconciliation": "Daily reconciliation",
     "full_reconciliation": "Full reconciliation (weekly)",
 }
+
+
+_LISTING_REQUEST_SECONDS = 3.0
+_LISTING_TOTAL_SECONDS = 6.0
 
 
 class DotmacSubSyncWebService:
@@ -137,6 +147,41 @@ class DotmacSubSyncWebService:
         )
         return {"total_runs": total_runs, "failed_runs": failed, "total_synced": synced}
 
+    def read_collection_accounts(
+        self, db: Session, org_id: uuid.UUID
+    ) -> tuple[str, dict[str, CollectionAccountRecord]]:
+        """Sub's receiving accounts (name and last 4 digits only) and a status.
+
+        Status is ``ok``, ``not_configured``, ``refused`` (Sub answered 401/403)
+        or ``unreachable`` (anything else). Never raises: a caller that shows a
+        settings page must still be able to open it.
+        """
+        from app.services.dotmac_sub import DotmacSubClient, DotmacSubConfig
+
+        try:
+            config = DotmacSubConfig.for_org(db, org_id)
+            if not config.is_configured():
+                return "not_configured", {}
+            # One short attempt, never the sync's 60 s x 3: a page a person is
+            # waiting on must open and save even when Sub is slow or down.
+            config.timeout = _LISTING_REQUEST_SECONDS
+            config.max_retries = 1
+            with DotmacSubClient(config) as client:
+                # A 429 must not hold this page past its total: no Retry-After
+                # wait (this instance only; the sync client keeps its own cap).
+                client._RETRY_AFTER_CAP = 0.0
+                accounts = client.get_collection_accounts(
+                    total_seconds=_LISTING_TOTAL_SECONDS
+                )
+        except DotmacSubAuthenticationError:
+            return "refused", {}
+        except DotmacSubError:
+            return "unreachable", {}
+        except Exception:  # noqa: BLE001
+            logger.warning("Could not read dotmac_sub receiving accounts")
+            return "unreachable", {}
+        return "ok", {account.id: account for account in accounts}
+
     # ============ Dashboard ============
 
     def dashboard_response(
@@ -156,7 +201,9 @@ class DotmacSubSyncWebService:
             ctx["recent_runs"] = runs
             ctx["tier_labels"] = _TIER_LABELS
             ctx["last_run"] = runs[0] if runs else None
+            ctx["held"] = latest_held_payments(db, org_id)
         else:
+            ctx["held"] = None
             ctx["integration_configured"] = False
             ctx["stats"] = {"total_runs": 0, "failed_runs": 0, "total_synced": 0}
             ctx["recent_runs"] = []

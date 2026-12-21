@@ -1,0 +1,27 @@
+{% from "components/macros.html" import section_card %}
+{% macro held_payments_panel(held, settings_url) %}
+{% if held and held.total %}
+{% call section_card("Payments held: " ~ held.total, subtitle=("As of " ~ (held.as_of | format_datetime)) if held.as_of else none, href=settings_url, href_text="Receiving accounts") %}
+<div class="table-container">
+    <table class="table">
+        <thead>
+            <tr>
+                <th scope="col">Channel</th>
+                <th scope="col">Receiving account</th>
+                <th scope="col" class="text-right">Held</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in held.rows %}
+            <tr>
+                <td class="font-medium text-slate-900 dark:text-white">{{ row.channel if row.channel else '—' }}</td>
+                <td>{{ row.receiving_account if row.receiving_account else ('Unnamed account' if row.receiving_account_id else '—') }}</td>
+                <td class="text-right font-mono tabular-nums">{{ row.count }}</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endcall %}
+{% endif %}
+{% endmacro %}

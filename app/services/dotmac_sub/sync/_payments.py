@@ -59,6 +59,7 @@ class PaymentSyncMixin:
     _get_customer_for_account: Any
     _get_bank_account_for_channel: Any
     _channel_name: Any
+    _bank_chosen_by_settings: Any
     _get_sync_watermark: Any
     _advance_sync_watermark: Any
     _generate_payment_number: Any
@@ -98,6 +99,7 @@ class PaymentSyncMixin:
         # _progress.WatermarkProgress); parse rejections and savepoint row
         # failures flow through the same accounting.
         progress = WatermarkProgress(watermark, label="payment")
+        held: dict[tuple[str | None, str | None], set[str]] = {}
 
         try:
             for pay in self.client.get_payments(
@@ -130,6 +132,9 @@ class PaymentSyncMixin:
                         self.db.rollback()
                     result.errors.append(f"Payment {pay.id}: {e!s}")
                     if isinstance(e, MissingPaymentBankMappingError):
+                        held.setdefault(
+                            (e.channel_id, e.collection_account_id), set()
+                        ).add(pay.id)
                         logger.warning(
                             "Payment sync blocked by bank mapping configuration",
                             extra={
@@ -139,6 +144,7 @@ class PaymentSyncMixin:
                                 "source_payment_id": e.source_payment_id,
                                 "payment_channel_id": e.channel_id,
                                 "currency_code": e.currency_code,
+                                "collection_account_id": e.collection_account_id,
                             },
                         )
                     else:
@@ -153,16 +159,55 @@ class PaymentSyncMixin:
                     )
                 )
             self.db.flush()
+            result.held = self._summarise_held_payments(held)
             result.message = (
                 f"Synced {result.created} new, {result.updated} updated, "
                 f"{result.skipped} skipped payments"
             )
         except DotmacSubError as e:
             result.success = False
+            # The feed broke part way: whatever was counted as held is partial.
+            result.held_unknown = True
             result.message = f"dotmac_sub API error: {e.message}"
             result.errors.append(result.message)
             logger.error(result.message)
         return result
+
+    def _summarise_held_payments(
+        self, held: dict[tuple[str | None, str | None], set[str]]
+    ) -> list[dict[str, Any]]:
+        """Group refused payments by channel and receiving account name."""
+        if not held:
+            return []
+        account_names: dict[str, str] = {}
+        if any(account_id for _channel, account_id in held):
+            try:
+                account_names = {
+                    account.id: account.name
+                    for account in self.client.get_collection_accounts()
+                }
+            except Exception:  # noqa: BLE001
+                logger.warning(
+                    "Could not load dotmac_sub receiving accounts for the held count"
+                )
+        rows = [
+            {
+                "channel": self._channel_name(channel_id) or None,
+                "channel_id": channel_id,
+                "receiving_account": account_names.get(account_id or ""),
+                "receiving_account_id": account_id,
+                "count": len(payment_ids),
+            }
+            for (channel_id, account_id), payment_ids in held.items()
+        ]
+        rows.sort(
+            key=lambda row: (
+                str(row["channel"] or ""),
+                str(row["receiving_account"] or ""),
+                str(row["receiving_account_id"] or ""),
+            )
+        )
+        return rows
 
     def _sync_single_payment(
         self,
@@ -229,7 +274,10 @@ class PaymentSyncMixin:
                     )
                     if bank_account_id is None:
                         raise MissingPaymentBankMappingError(
-                            pay.id, pay.payment_channel_id, payment.currency_code
+                            pay.id,
+                            pay.payment_channel_id,
+                            payment.currency_code,
+                            collection_account_id=pay.collection_account_id,
                         )
                     payment.bank_account_id = bank_account_id
                 self._ensure_synced_payment_posted(payment, created_by_user_id)
@@ -314,16 +362,31 @@ class PaymentSyncMixin:
         bank_account_id = self._get_bank_account_for_channel(
             pay.payment_channel_id, currency_code, payment=pay
         )
+        payment: CustomerPayment | None = self._find_local_payment(external_id)
+        if (
+            payment is not None
+            and payment.journal_entry_id is not None
+            and payment.bank_account_id is not None
+            and self._bank_chosen_by_settings(
+                pay.payment_channel_id, currency_code, payment=pay
+            )
+        ):
+            # No name rule or statement evidence decides this receipt: its bank
+            # came from Finance's saved settings, which people edit. An already
+            # posted receipt keeps the bank it was posted to, whatever the
+            # settings say now (refunds, reversals and reposting included).
+            bank_account_id = payment.bank_account_id
         if gross_amount != Decimal("0") and bank_account_id is None:
             # Fail before creating a receipt, applying allocations, or reversing
             # an existing journal. The caller rolls back this row's savepoint.
             raise MissingPaymentBankMappingError(
-                pay.id, pay.payment_channel_id, currency_code
+                pay.id,
+                pay.payment_channel_id,
+                currency_code,
+                collection_account_id=pay.collection_account_id,
             )
         method = self._map_payment_method(pay.payment_channel_id)
         channel_name = self._channel_name(pay.payment_channel_id) or "dotmac_sub"
-
-        payment: CustomerPayment | None = self._find_local_payment(external_id)
 
         if (
             payment is not None

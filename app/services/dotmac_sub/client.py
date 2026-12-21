@@ -21,6 +21,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from collections.abc import Callable, Generator
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -665,6 +666,61 @@ class InvoiceAccountingSyncRecord:
     projection_digest: str
 
 
+def _optional_uuid_text(value: Any) -> str | None:
+    """Canonical text of an optional UUID, or None when absent or malformed.
+
+    Defensive by design: a receiving-account id is routing evidence, so a
+    missing or unusable value must leave the payment parseable (it is then
+    simply unrouted) rather than reject a cash row.
+    """
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        return str(uuid.UUID(value.strip()))
+    except ValueError:
+        return None
+
+
+@dataclass(frozen=True)
+class CollectionAccountRecord:
+    """A Sub receiving account, reduced to what ERP may keep.
+
+    Sub's listing also carries the full account number; it is dropped at the
+    boundary and only ``account_last4`` is ever retained.
+    """
+
+    id: str
+    name: str
+    bank_name: str | None
+    account_last4: str | None
+    currency: str | None
+    is_active: bool
+
+
+def _parse_collection_account(item: Any) -> CollectionAccountRecord | None:
+    if not isinstance(item, dict):
+        return None
+    account_id = _optional_uuid_text(item.get("id"))
+    name = item.get("name")
+    if account_id is None or not isinstance(name, str) or not name.strip():
+        return None
+    last4 = item.get("account_last4")
+    last4_text = None
+    if isinstance(last4, str):
+        digits = last4.strip()
+        last4_text = digits[-4:] if digits else None
+    bank_name = item.get("bank_name")
+    currency = item.get("currency")
+    return CollectionAccountRecord(
+        id=account_id,
+        name=name.strip(),
+        bank_name=bank_name.strip() if isinstance(bank_name, str) else None,
+        account_last4=last4_text,
+        currency=currency.strip().upper() if isinstance(currency, str) else None,
+        is_active=item.get("is_active") is not False,
+    )
+
+
 @dataclass(frozen=True)
 class PaymentRecord:
     """Payment from dotmac_sub — ADMITTED evidence, immutable in depth.
@@ -700,6 +756,9 @@ class PaymentRecord:
     memo: str | None = None
     payment_method_id: str | None = None
     payment_channel_id: str | None = None
+    # Sub's receiving (collection) account id. Routing evidence only: it is
+    # deliberately NOT part of the payment change-detection hash.
+    collection_account_id: str | None = None
     # Server-tracked last-modified instant; see InvoiceRecord.
     updated_at: datetime | None = None
     allocations: tuple[AllocationRecord, ...] = ()
@@ -2418,6 +2477,9 @@ class DotmacSubClient:
             memo=item.get("memo"),
             payment_method_id=item.get("payment_method_id"),
             payment_channel_id=item.get("payment_channel_id"),
+            collection_account_id=_optional_uuid_text(
+                item.get("collection_account_id")
+            ),
             updated_at=updated_at,
             allocations=_allocations(
                 item.get("allocations"),
@@ -2565,6 +2627,27 @@ class DotmacSubClient:
 
     def get_payment_channels(self) -> Generator[dict[str, Any], None, None]:
         yield from self._sync_paginate("/payment-channels/sync")
+
+    def get_collection_accounts(
+        self, *, total_seconds: float | None = None
+    ) -> list[CollectionAccountRecord]:
+        """Sub's receiving accounts from its narrow sync list, inactive included.
+
+        Reads ``/collection-accounts/sync`` (envelope ``items``, limit at most
+        200), with no ``is_active`` filter. Only name, bank name, currency, the
+        active flag and ``account_last4`` are kept; nothing else is parsed, so a
+        full account number can never be read. ``total_seconds`` bounds the
+        whole read (checked between items).
+        """
+        deadline = None if total_seconds is None else time.monotonic() + total_seconds
+        accounts: dict[str, CollectionAccountRecord] = {}
+        for item in self._paginate("/collection-accounts/sync", page_size=200):
+            record = _parse_collection_account(item)
+            if record is not None:
+                accounts[record.id] = record
+            if deadline is not None and time.monotonic() > deadline:
+                raise DotmacSubError("Reading receiving accounts took too long")
+        return list(accounts.values())
 
     def test_connection(self) -> bool:
         try:

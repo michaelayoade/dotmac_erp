@@ -48,6 +48,7 @@ def harness(changed=True):
     service._get_customer_for_account = MagicMock(return_value=uuid4())
     service._functional_amount = MagicMock(return_value=(Decimal("1"), Decimal("100")))
     service._get_bank_account_for_channel = MagicMock(return_value=None)
+    service._bank_chosen_by_settings = MagicMock(return_value=False)
     service._find_local_payment = MagicMock()
     service._reverse_posted_payment_gl = MagicMock()
     service._apply_allocations = MagicMock()
@@ -65,7 +66,8 @@ def test_missing_bank_fails_before_receipt_creation_or_reversal():
     assert error.value.currency_code == "NGN"
     assert error.value.channel_id == "synthetic-channel"
     assert "configure the mapping" in str(error.value)
-    service._find_local_payment.assert_not_called()
+    # Looking up the local receipt is a read (it tells a posted receipt from a
+    # new one); nothing is created, reversed or recorded.
     service.db.add.assert_not_called()
     service._reverse_posted_payment_gl.assert_not_called()
     service._apply_allocations.assert_not_called()

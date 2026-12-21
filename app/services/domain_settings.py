@@ -406,6 +406,7 @@ class DomainSettings(ListResponseMixin):
         user_agent: str | None = None,
         *,
         organization_id: "UUID | None | _Ambient" = AMBIENT,
+        commit: bool = True,
     ) -> DomainSetting:
         data = payload.model_dump()
         data["domain"] = self._resolve_domain(payload.domain)
@@ -453,6 +454,8 @@ class DomainSettings(ListResponseMixin):
             user_agent=user_agent,
         )
 
+        if not commit:
+            return setting
         db.commit()
         db.refresh(setting)
 
@@ -666,7 +669,15 @@ class DomainSettings(ListResponseMixin):
         user_agent: str | None = None,
         *,
         organization_id: "UUID | None | _Ambient" = AMBIENT,
+        commit: bool = True,
     ) -> DomainSetting:
+        """Create or update one setting.
+
+        ``commit=False`` only flushes, so a caller can write several settings
+        in one transaction; it then owns the commit, the cache invalidation
+        (``invalidate_setting_cache``) and the audit log line
+        (``_log_setting_change``) after it.
+        """
         if not self.domain:
             raise HTTPException(status_code=400, detail="Setting domain is required")
         org_id = _resolve_operation_scope(
@@ -712,6 +723,9 @@ class DomainSettings(ListResponseMixin):
                 user_agent=user_agent,
             )
 
+            if not commit:
+                db.flush()
+                return setting
             db.commit()
             db.refresh(setting)
 
@@ -750,6 +764,7 @@ class DomainSettings(ListResponseMixin):
             ip_address=ip_address,
             user_agent=user_agent,
             organization_id=org_id,
+            commit=commit,
         )
 
     def ensure_by_key(

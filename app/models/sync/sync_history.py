@@ -39,6 +39,10 @@ class SyncJobStatus(str, enum.Enum):
     CANCELLED = "CANCELLED"
 
 
+# ``errors`` entry that carries the structured held-payment counts of a run.
+HELD_PAYMENTS_ENTRY = "payments_held"
+
+
 class SyncHistory(Base):
     """
     Track sync job execution history.
@@ -163,6 +167,35 @@ class SyncHistory(Base):
                 }
             )
         self.error_count += 1
+
+    def record_held_payments(
+        self, rows: list[dict[str, Any]], *, unknown: bool = False
+    ) -> None:
+        """Record this run's held-payment counts as one structured entry.
+
+        Counts per channel and receiving account only (no customer, no amount).
+        It is not an error of its own, so ``error_count`` is untouched, and it
+        replaces any earlier entry so a run reports its held payments once.
+        ``unknown`` marks a run whose payments feed broke: its rows are partial,
+        so readers skip it rather than treating it as "nothing held".
+        """
+        total = sum(int(row.get("count", 0)) for row in rows)
+        kept = [
+            entry
+            for entry in (self.errors or [])
+            if entry.get("name") != HELD_PAYMENTS_ENTRY
+        ]
+        kept.append(
+            {
+                "doctype": "dotmac_sub",
+                "name": HELD_PAYMENTS_ENTRY,
+                "error": f"{total} payment(s) held for lack of a receiving bank account",
+                "held": rows,
+                **({"unknown": True} if unknown else {}),
+            }
+        )
+        # Reassigned (not appended in place) so the JSONB change is detected.
+        self.errors = kept
 
     def increment_synced(self) -> None:
         """Increment synced count."""

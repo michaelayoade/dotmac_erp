@@ -2,6 +2,8 @@ import uuid
 
 import pytest
 
+from app.models.finance.core_org.organization import Organization
+from app.models.people.hr.staff_access_projection import StaffLeaveAccessRestriction
 from app.models.person import Person
 from app.services import person as person_service
 from tests.conftest import DEFAULT_TEST_ORG_ID
@@ -19,6 +21,24 @@ def _isolate_postgresql_party_projection(monkeypatch):
     """
     monkeypatch.setattr(person_service, "reconcile_person_party", lambda db, row: None)
     monkeypatch.setattr(person_service, "retire_person_party", lambda db, row_id: None)
+
+
+@pytest.fixture(autouse=True)
+def _leave_restriction_tables(engine):
+    """Ensure the tables read by the leave-restriction write check exist.
+
+    Tenant-scoped write permissions look up the organization timezone and any
+    active leave restriction. The shared in-memory SQLite engine only has these
+    tables when another test module happened to create them earlier, so create
+    them explicitly (an absent organization row falls back to UTC).
+    """
+    for table in (Organization.__table__, StaffLeaveAccessRestriction.__table__):
+        for column in table.columns:
+            default = column.server_default
+            text = str(getattr(default, "arg", default)).lower() if default else ""
+            if "gen_random_uuid" in text or "uuid_generate" in text:
+                column.server_default = None
+        table.create(engine, checkfirst=True)
 
 
 class TestPersonsAPI:
